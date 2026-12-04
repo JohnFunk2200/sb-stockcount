@@ -1,13 +1,16 @@
 /* SB Stock Count — offline counting for NetSuite Physical Inventory Worksheets */
 {
-const VERSION = '1.1.3';
+const VERSION = '1.2.0';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const LS = 'sbc_state', LS_SHEET = 'sbc_sheet';
 
 /* ---------- state ---------- */
 let S = {items:null, order:[], meta:null, aliases:{}, log:[], name:'', zone:'', zones:[], blind:false, beep:true, dev:'', seq:0,
-  sync:{url:'', key:'', count:''}, remote:{}, pullAt:null, aliasPend:{}, itemsPend:0, itemsRemoteAt:null};
+  sync:{url:'', key:'', count:''}, remote:{}, pullAt:null, aliasPend:{}, itemsPend:0, itemsRemoteAt:null,
+  info:{}, infoPend:{}, infoAt:null,        // remembered per SKU: pieces per carton, grams per piece, bag weight, last method
+  racks:{}, racksPend:{},                    // racks of the current count: {who, status}
+  presets:[], ov:{q:'', st:'missing', rack:'*', stock:true}, zoom:2, camH:'M'};
 try { Object.assign(S, JSON.parse(localStorage.getItem(LS) || '{}')); } catch (e) {}
 if (!S.dev) S.dev = Math.random().toString(36).slice(2, 8);
 const save = () => { try { localStorage.setItem(LS, JSON.stringify(S)); } catch (e) { toast('Storage full or blocked!'); } };
@@ -22,16 +25,20 @@ buildCi();
 let toastT;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 1800); }
 
-function ask(html, {ok = 'OK', cancel = 'Cancel', onOpen} = {}) {
+function ask(html, {ok = 'OK', cancel = 'Cancel', onOpen, validate, focus = true} = {}) {
   return new Promise(res => {
-    const d = $('#dlg');
-    $('#dlgBody').innerHTML = html;
+    const d = $('#dlg'), body = $('#dlgBody');
+    body.innerHTML = html; body.onclick = body.oninput = null;
     $('#dlgOk').textContent = ok; $('#dlgOk').classList.toggle('hide', !ok);
     $('#dlgCancel').textContent = cancel;
+    const okIf = e => { if (validate && !validate()) { if (e) e.preventDefault(); return false; } return true; };
+    $('#dlgOk').onclick = okIf;
+    // Enter in a field means OK (the form's default button would otherwise be Cancel)
+    body.onkeydown = e => { if (e.key === 'Enter' && ok && e.target.tagName === 'INPUT') { e.preventDefault(); if (okIf()) d.close('ok'); } };
     d.onclose = () => res(d.returnValue === 'ok' ? d : null);
     d.returnValue = '';
     d.showModal();
-    const f = d.querySelector('input'); if (f) { f.focus(); f.select && f.select(); }
+    const f = focus && d.querySelector('input'); if (f) { f.focus(); f.select && f.select(); }
     if (onOpen) onOpen(d);
   });
 }
@@ -63,6 +70,16 @@ const desc = sku => (S.items && S.items[sku] ? S.items[sku].d : '');
 const onHand = sku => (S.items && S.items[sku] ? S.items[sku].oh : null);
 const fmt = n => (Math.round(n * 1000) / 1000).toLocaleString('da-DK');
 const keyOf = e => e.sku || ('?' + e.code);
+// numbers typed with comma or dot ("0,5" or "0.5")
+const num = v => { const s = String(v ?? '').replace(/\s/g, '').replace(',', '.'); if (!s) return null; const n = Number(s); return isFinite(n) ? n : null; };
+const dv = n => (n == null || n === '' ? '' : String(n).replace('.', ','));
+const natSort = (a, b) => a.localeCompare(b, 'da', {numeric: true, sensitivity: 'base'});
+function howTxt(e) {
+  const x = e.x; if (!x) return '';
+  if (x.m === 'carton') return `${fmt(x.n)} × ${fmt(x.per)} per carton`;
+  if (x.m === 'weight') return `${fmt(x.g)} g`;
+  return '';
+}
 
 function totalsOf(log) { const m = {}; for (const e of log) { if (e.del) continue; const k = keyOf(e); m[k] = (m[k] || 0) + e.q; } return m; }
 const liveLog = () => S.log.filter(e => !e.del);
@@ -152,57 +169,139 @@ function addEvent(code, q, extra = {}) {
   const e = {id: S.dev + '-' + (++S.seq), c: S.sync.count || '', code, sku, q, who: S.name || '?', zone: S.zone || '', t: Date.now(), ...extra};
   S.log.push(e); save();
   last = e;
-  beep(!!sku);
   renderLast(true); renderRecent(); syncSoon();
   return e;
 }
 
-function scan(code) {
-  const qi = $('#qIn'); let q = Math.max(1, parseFloat(qi.value) || 1);
-  addEvent(code, q);
-  if (!$('#qLock').checked) qi.value = 1;
+/* "How many?" — loose pieces, master cartons, or by weight. Pieces per carton and
+   piece weight are remembered per SKU (and shared with the team via sync). */
+async function askQty(code, sku) {
+  const k = sku || code, inf = S.info[k] || {};
+  let m = inf.m || 'loose', out = null;
+  const html = `<div class="mono" style="font-weight:700;font-size:20px;word-break:break-all">${esc(sku || code)}</div>
+  <div class="mute">${sku ? esc(desc(sku)) + (sku !== code ? ` · scanned ${esc(code)}` : '') : '<span class="neg">Unknown barcode, not in the worksheet. You can still count it and link it to a SKU afterwards.</span>'}</div>
+  <div class="seg" id="qMode" style="margin:12px 0 4px"><button type="button" data-m="loose">Loose</button><button type="button" data-m="carton">Carton</button><button type="button" data-m="weight">Weight</button></div>
+  <div data-p="loose"><label class="fl">Pieces<input id="qL" class="big" inputmode="decimal" autocomplete="off" value="1"></label></div>
+  <div data-p="carton"><div class="g2"><label class="fl">Cartons<input id="qCn" class="big" inputmode="decimal" autocomplete="off" value="1"></label><label class="fl">Pieces per carton<input id="qCp" class="big" inputmode="decimal" autocomplete="off" value="${dv(inf.per)}" placeholder="?"></label></div></div>
+  <div data-p="weight">
+    <label class="fl">Total weight on the scale (g)<input id="qWg" class="big" inputmode="decimal" autocomplete="off" placeholder="e.g. 342"></label>
+    <div class="g2"><label class="fl">One piece weighs (g)<input id="qWu" inputmode="decimal" autocomplete="off" value="${dv(inf.ug)}" placeholder="?"></label><label class="fl">Bag / box weighs (g)<input id="qWt" inputmode="decimal" autocomplete="off" value="${dv(inf.tare ?? 0)}"></label></div>
+    <details style="margin-top:8px"${inf.ug ? '' : ' open'}><summary class="mute">Don't know the piece weight? Weigh a sample</summary><div class="g2"><label class="fl">Pieces in sample<input id="qSn" inputmode="decimal" autocomplete="off" value="10"></label><label class="fl">Sample weighs (g)<input id="qSg" inputmode="decimal" autocomplete="off"></label></div></details>
+  </div>
+  <div class="qres"><span class="mute">Adds</span> <b id="qRes">–</b> <span class="mute">pcs${S.zone ? ' · rack ' + esc(S.zone) : ''}</span></div>
+  <div id="qNote" class="mute"></div>`;
+  const val = id => num($('#' + id).value);
+  const calc = () => {
+    if (m === 'loose') { const q = val('qL'); return q ? {q, x: {m}} : {err: 'Enter how many pieces.'}; }
+    if (m === 'carton') {
+      const n = val('qCn'), per = val('qCp');
+      if (!n) return {err: 'Enter the number of cartons.'};
+      if (!(per > 0)) return {err: 'Enter how many pieces are in one carton. It is remembered for next time.'};
+      return {q: Math.round(n * per * 1000) / 1000, x: {m, n, per}};
+    }
+    const w = val('qWg'), tare = val('qWt') || 0, sn = val('qSn'), sg = val('qSg');
+    let ug = val('qWu'), fromSample = false;
+    if (sn > 0 && sg > 0) { ug = Math.round(sg / sn * 10000) / 10000; fromSample = true; }
+    if (!(ug > 0)) return {err: 'Enter what one piece weighs, or weigh a sample.'};
+    if (!(w > 0)) return {err: 'Enter the total weight.'};
+    if (w - tare <= 0) return {err: 'The total weight must be more than the bag/box.'};
+    const raw = (w - tare) / ug;
+    return {q: Math.round(raw), raw, fromSample, x: {m, g: w, ug, tare}};
+  };
+  const upd = () => {
+    document.querySelectorAll('#qMode [data-m]').forEach(b => b.classList.toggle('on', b.dataset.m === m));
+    document.querySelectorAll('#dlgBody [data-p]').forEach(p => p.classList.toggle('hide', p.dataset.p !== m));
+    const c = calc(), notes = [];
+    $('#qRes').textContent = c.err ? '–' : fmt(c.q);
+    if (c.err) notes.push(c.err);
+    else if (m === 'carton' && c.x.per !== inf.per) notes.push(inf.per ? `Changes the remembered ${fmt(inf.per)} per carton to ${fmt(c.x.per)}.` : `${fmt(c.x.per)} per carton will be remembered.`);
+    else if (m === 'weight') {
+      if (c.fromSample) notes.push(`One piece ≈ ${fmt(c.x.ug)} g`);
+      if (c.x.ug !== inf.ug) notes.push(inf.ug ? `Changes the remembered piece weight (${fmt(inf.ug)} g).` : 'The piece weight will be remembered.');
+      if (Math.abs(c.raw - c.q) > 0.3) notes.push(`⚠ Works out to ${fmt(c.raw)} pcs. Check the piece weight and bag weight.`);
+    }
+    $('#qNote').textContent = notes.join(' '); $('#qNote').classList.remove('neg');
+  };
+  const focusPanel = () => { const f = $(`#dlgBody [data-p="${m}"] input`); if (f) { f.focus(); f.select(); } };
+  const d = await ask(html, {ok: 'Add', focus: false,
+    validate: () => { out = calc(); if (out.err) { $('#qNote').textContent = out.err; $('#qNote').classList.add('neg'); return false; } return true; },
+    onOpen: () => {
+      upd(); focusPanel();
+      $('#qMode').onclick = e => { const b = e.target.closest('[data-m]'); if (b) { m = b.dataset.m; upd(); focusPanel(); } };
+      $('#dlgBody').oninput = upd;
+    }});
+  if (!d) return null;
+  out = calc(); if (out.err) return null;
+  const ni = {...inf, m};
+  if (out.x.per) ni.per = out.x.per;
+  if (out.x.ug) { ni.ug = out.x.ug; ni.tare = out.x.tare; }
+  if (JSON.stringify(ni) !== JSON.stringify(inf)) { ni.who = S.name; S.info[k] = ni; S.infoPend[k] = 1; save(); }
+  return {q: out.q, x: out.x};
 }
+
+let qtyOpen = false;
+async function countIt(code, extra = {}) {
+  code = String(code).trim(); if (!code || qtyOpen || $('#dlg').open) return;
+  qtyOpen = true; let r;
+  try { r = await askQty(code, resolve(code)); } finally { qtyOpen = false; }
+  if (r) { addEvent(code, r.q, {...extra, x: r.x}); if (view !== 'count') { renderAll(); toast(`+${fmt(r.q)} ${resolve(code) || code}`); } }
+  return r;
+}
+function scan(code) { beep(!!resolve(String(code).trim())); return countIt(code); }
 
 $('#codeIn').addEventListener('keydown', e => {
   if (e.key === 'Enter') { e.preventDefault(); const v = e.target.value; e.target.value = ''; if (v.trim()) scan(v); }
 });
-$('#qMinus').onclick = () => { const i = $('#qIn'); i.value = Math.max(1, (parseFloat(i.value) || 1) - 1); };
-$('#qPlus').onclick = () => { const i = $('#qIn'); i.value = (parseFloat(i.value) || 1) + 1; };
 
 /* camera */
-let qr = null, camOn = false, lastCode = '', lastSeen = 0;
+let qr = null, camOn = false, lastCode = '', lastSeen = 0, torchOn = false, camCaps = {};
 function onDecode(text) {
   const now = Date.now();
+  if ($('#dlg').open) { if (text === lastCode) lastSeen = now; return; } // ignore while the qty box is open
   if (text === lastCode && now - lastSeen < 900) { lastSeen = now; return; } // same box still in view
   lastCode = text; lastSeen = now;
   scan(text);
+}
+const CAMH = {S: '26vh', M: '36vh', L: '56vh'};
+const applyCamSize = () => document.documentElement.style.setProperty('--camh', CAMH[S.camH] || CAMH.M);
+applyCamSize();
+// continuous autofocus, zoom (Setup) and the light, when the phone lets the browser control them
+async function applyCam() {
+  if (!qr || !camOn) return;
+  try {
+    camCaps = qr.getRunningTrackCapabilities() || {};
+    const adv = [];
+    if ((camCaps.focusMode || []).includes('continuous')) adv.push({focusMode: 'continuous'});
+    if (camCaps.zoom && camCaps.zoom.max > 1) adv.push({zoom: Math.max(camCaps.zoom.min || 1, Math.min(camCaps.zoom.max, S.zoom || 1))});
+    if (camCaps.torch) adv.push({torch: torchOn});
+    if (adv.length) await qr.applyVideoConstraints({advanced: adv});
+  } catch (e) {}
+  $('#torchBtn').classList.toggle('hide', !camCaps.torch);
+  $('#torchBtn').classList.toggle('on', torchOn);
+  $('#torchBtn').textContent = torchOn ? 'Light on' : 'Light';
 }
 async function startCam() {
   try {
     const F = Html5QrcodeSupportedFormats;
     qr = qr || new Html5Qrcode('reader', {verbose: false, experimentalFeatures: {useBarCodeDetectorIfSupported: true},
       formatsToSupport: [F.CODE_128, F.CODE_39, F.CODE_93, F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.ITF, F.CODABAR, F.QR_CODE, F.DATA_MATRIX]});
-    $('#reader').classList.add('on');
+    $('#camWrap').classList.remove('hide');
     await qr.start({facingMode: 'environment'}, {fps: 12,
       videoConstraints: {facingMode: 'environment', width: {ideal: 1920}, height: {ideal: 1080}},
       qrbox: (w, h) => ({width: Math.floor(w * 0.88), height: Math.max(60, Math.floor(Math.min(h * 0.5, 180)))})}, onDecode, () => {});
-    // sharper reads: continuous autofocus, and ~2x zoom so the phone can stay far enough back to focus
-    try {
-      const caps = qr.getRunningTrackCapabilities() || {}, adv = [];
-      if ((caps.focusMode || []).includes('continuous')) adv.push({focusMode: 'continuous'});
-      if (caps.zoom && caps.zoom.max > 1) adv.push({zoom: Math.max(caps.zoom.min || 1, Math.min(caps.zoom.max, 2))});
-      if (adv.length) await qr.applyVideoConstraints({advanced: adv});
-    } catch (e) {}
-    camOn = true; $('#camBtn').textContent = 'Stop camera'; $('#camBtn').classList.replace('pri', 'dark');
+    camOn = true; torchOn = false; $('#camBtn').textContent = 'Stop camera'; $('#camBtn').classList.replace('pri', 'dark');
+    await applyCam();
   } catch (e) {
-    $('#reader').classList.remove('on');
+    $('#camWrap').classList.add('hide');
     ask(`<b>Camera not available</b><p class="mute">${esc(e && e.message || e)}</p><p class="mute">Allow camera access for this site in the browser settings. The page must be opened over https.</p>`, {ok: '', cancel: 'Close'});
   }
 }
 async function stopCam() {
   try { if (qr && camOn) await qr.stop(); } catch (e) {}
-  camOn = false; $('#reader').classList.remove('on'); $('#camBtn').textContent = 'Start camera'; $('#camBtn').classList.replace('dark', 'pri');
+  camOn = false; torchOn = false; $('#torchBtn').classList.add('hide');
+  $('#camWrap').classList.add('hide'); $('#camBtn').textContent = 'Start camera'; $('#camBtn').classList.replace('dark', 'pri');
 }
+$('#torchBtn').onclick = () => { torchOn = !torchOn; applyCam(); };
 $('#camBtn').onclick = () => (camOn ? stopCam() : startCam());
 document.addEventListener('visibilitychange', () => { if (document.hidden && camOn) stopCam(); });
 
@@ -217,7 +316,7 @@ function renderLast(flash) {
   $('#lDesc').textContent = unk ? 'Unknown barcode — not in the worksheet' : desc(last.sku) + (last.sku !== last.code ? `  (scanned ${last.code})` : '');
   const tot = totalsOf(S.log)[k] || 0;
   const oh = onHand(last.sku);
-  $('#lMeta').textContent = `${last.q > 0 ? '+' : ''}${fmt(last.q)} · zone ${last.zone || '–'}` + (!S.blind && oh != null ? ` · on hand ${fmt(oh)}` : '');
+  $('#lMeta').textContent = `${last.q > 0 ? '+' : ''}${fmt(last.q)}${howTxt(last) ? ' (' + howTxt(last) + ')' : ''} · rack ${last.zone || '–'}` + (!S.blind && oh != null ? ` · on hand ${fmt(oh)}` : '');
   $('#lTot').textContent = fmt(tot);
   if (SY() && last.sku) {
     const all = new Map(); for (const r of Object.values(S.remote)) all.set(r.id, r); for (const x of S.log) all.set(x.id, x);
@@ -260,6 +359,7 @@ async function linkCode(code) {
   const sku = await pickSku(`Link barcode ${code} to…`);
   if (!sku) return;
   S.aliases[code] = sku; S.aliasPend[code] = 1;
+  if (S.info[code] && !S.info[sku]) { S.info[sku] = S.info[code]; S.infoPend[sku] = 1; } // carton/weight data entered for the unknown code
   for (const e of S.log) if (e.code === code) { e.sku = sku; e.synced = 0; }
   save(); renderAll(); syncSoon(); toast(`${code} → ${sku}`);
 }
@@ -277,41 +377,175 @@ $('#findIn').oninput = () => {
 };
 $('#findList').onclick = async e => {
   const b = e.target.closest('[data-s]'); if (!b) return;
-  const d = await ask(`<b>${esc(b.dataset.s)}</b><p class="mute">${esc(desc(b.dataset.s))}</p><label>Quantity to add<input id="addV" type="number" inputmode="decimal" value="1"></label>`, {ok: 'Add'});
-  if (!d) return;
-  const v = parseFloat($('#addV').value); if (!v) return;
-  addEvent(b.dataset.s, v, {manual: 1});
-  $('#findIn').value = ''; $('#findList').innerHTML = '';
+  if (await countIt(b.dataset.s, {manual: 1})) { $('#findIn').value = ''; $('#findList').innerHTML = ''; }
 };
 
 function renderRecent() {
   const r = liveLog().slice(-12).reverse();
-  $('#recent').innerHTML = r.length ? r.map(e => `<li><div class="grow"><span class="mono">${esc(e.sku || e.code)}</span> ${e.sku ? '' : '<span class="pill bad">unknown</span>'}${e.adj ? '<span class="pill">adj</span>' : ''}${e.manual ? '<span class="pill">manual</span>' : ''}<br><span class="mute">${esc(desc(e.sku))} · ${esc(e.zone || '–')} · ${new Date(e.t).toLocaleTimeString('da-DK', {hour: '2-digit', minute: '2-digit'})}</span></div><b class="n">${e.q > 0 ? '+' : ''}${fmt(e.q)}</b></li>`).join('') : '<li class="mute">Nothing scanned yet</li>';
+  $('#recent').innerHTML = r.length ? r.map(e => `<li><div class="grow"><span class="mono">${esc(e.sku || e.code)}</span> ${e.sku ? '' : '<span class="pill bad">unknown</span>'}${e.adj ? '<span class="pill">adj</span>' : ''}${e.manual ? '<span class="pill">manual</span>' : ''}<br><span class="mute">${esc(desc(e.sku))}${howTxt(e) ? ' · ' + esc(howTxt(e)) : ''} · rack ${esc(e.zone || '–')} · ${new Date(e.t).toLocaleTimeString('da-DK', {hour: '2-digit', minute: '2-digit'})}</span></div><b class="n">${e.q > 0 ? '+' : ''}${fmt(e.q)}</b></li>`).join('') : '<li class="mute">Nothing scanned yet</li>';
 }
 
-/* name & zone */
+/* name & rack */
 async function setName() {
   const d = await ask(`<b>Who's counting on this device?</b><input id="nmV" value="${esc(S.name)}" placeholder="Name" style="margin-top:8px">`);
   if (d) { S.name = $('#nmV').value.trim(); save(); renderHeader(); }
-}
-async function setZone() {
-  const d = await ask(`<b>Zone / shelf you're counting</b><p class="mute">Helps spot double counts when merging.</p><input id="znV" list="znL" value="${esc(S.zone)}" placeholder="e.g. Rack A, Repair room"><datalist id="znL">${S.zones.map(z => `<option value="${esc(z)}">`).join('')}</datalist>`);
-  if (d) { S.zone = $('#znV').value.trim(); if (S.zone && !S.zones.includes(S.zone)) S.zones.unshift(S.zone); S.zones = S.zones.slice(0, 20); save(); renderHeader(); }
 }
 $('#whoBtn').onclick = setName;
 $('#zoneBtn').onclick = setZone;
 function renderHeader() {
   $('#whoBtn').textContent = S.name || 'Set name';
-  $('#zoneBtn').textContent = 'Zone: ' + (S.zone || '–');
+  $('#zoneBtn').textContent = 'Rack: ' + (S.zone || '–');
   $('#noSheet').classList.toggle('hide', !!S.items);
 }
+
+/* ---------- racks ---------- */
+// all scans of the current count: the team's (synced) plus this device's
+function teamEvents() {
+  const all = new Map(), c = S.sync.count;
+  if (SY()) for (const r of Object.values(S.remote)) all.set(r.id, r);
+  for (const x of S.log) if (!SY() || (x.c || c) === c) all.set(x.id, x);
+  return [...all.values()].filter(e => !e.del);
+}
+const skuOf = e => resolve(e.code) || ('?' + e.code);
+function rackStats(evs) {
+  const m = {};
+  for (const e of evs) { if (!e.zone) continue; const s = m[e.zone] = m[e.zone] || {n: 0, skus: new Set(), who: new Set()}; s.n++; s.skus.add(skuOf(e)); s.who.add(e.who); }
+  return m;
+}
+const rackNames = (st = rackStats(teamEvents())) => [...new Set([...Object.keys(S.racks), ...Object.keys(st)])].sort(natSort);
+function setRack(r, patch) { S.racks[r] = {...(S.racks[r] || {who: '', status: ''}), ...patch}; S.racksPend[r] = 1; save(); syncSoon(); }
+function knownNames() { const n = new Set([S.name]); for (const r of Object.values(S.racks)) n.add(r.who); for (const e of Object.values(S.remote)) n.add(e.who); n.delete(''); n.delete(undefined); n.delete('?'); return [...n].sort(natSort); }
+// start counting a rack: it becomes yours if nobody has it, and "Counting" if it was open
+function useRack(r) {
+  S.zone = r;
+  if (r) { const R = S.racks[r]; if (!R || !R.who || !R.status) setRack(r, {who: (R && R.who) || S.name, status: (R && R.status) || 'counting'}); }
+  save(); renderHeader();
+}
+function parseRacks(txt) {
+  const out = [];
+  for (let p of txt.split(/[,;\n]+/)) {
+    p = p.trim(); if (!p) continue;
+    const m = p.match(/^(.*?)(\d+)\s*-\s*(?:\1)?(\d+)$/);
+    if (m && +m[3] >= +m[2] && +m[3] - +m[2] < 500) { const w = m[2].startsWith('0') ? m[2].length : 0; for (let i = +m[2]; i <= +m[3]; i++) out.push(m[1] + String(i).padStart(w, '0')); }
+    else out.push(p);
+  }
+  return [...new Set(out)];
+}
+const ST = {'': 'Open', counting: 'Counting', done: 'Done'};
+
+async function setZone() {
+  const names = rackNames(), mine = names.filter(r => S.racks[r] && S.racks[r].who === S.name), other = names.filter(r => !mine.includes(r));
+  const btn = r => `<button type="button" data-r="${esc(r)}" class="${r === S.zone ? 'pri' : ''}">${esc(r)}${S.racks[r] && S.racks[r].status === 'done' ? ' ✓' : ''}</button>`;
+  let picked = null;
+  const d = await ask(`<b>Which rack are you counting?</b>
+    ${mine.length ? `<p class="mute" style="margin:10px 0 6px">Your racks</p><div class="row">${mine.map(btn).join('')}</div>` : ''}
+    ${other.length ? `<p class="mute" style="margin:10px 0 6px">${mine.length ? 'Other racks' : 'Racks'}</p><div class="row" style="max-height:30vh;overflow:auto">${other.map(btn).join('')}</div>` : ''}
+    <p class="mute" style="margin:10px 0 6px">Or type a rack</p><input id="znV" placeholder="e.g. 4, A2, Repair room" autocomplete="off">`,
+    {ok: 'Use', focus: !names.length, onOpen: d => { $('#dlgBody').onclick = e => { const b = e.target.closest('[data-r]'); if (b) { picked = b.dataset.r; d.close('ok'); } }; }});
+  if (!d) return;
+  const r = picked || $('#znV').value.trim();
+  if (r || !names.length) useRack(r);
+}
+
+async function rackDialog(r) {
+  const R = S.racks[r] || {who: '', status: ''}, s = rackStats(teamEvents())[r];
+  let st = R.status || '', goNow = false;
+  const d = await ask(`<b style="font-size:18px">Rack ${esc(r)}</b>
+    <p class="mute">${s ? `${s.skus.size} SKUs · ${s.n} scans · by ${esc([...s.who].join(', '))}` : 'Nothing counted here yet.'}</p>
+    <div class="seg" id="raSt"><button type="button" data-s="">Open</button><button type="button" data-s="counting">Counting</button><button type="button" data-s="done">Done</button></div>
+    <label class="fl">Assigned to<input id="raWho" list="raNames" value="${esc(R.who)}" placeholder="Name" autocomplete="off"></label>
+    <datalist id="raNames">${knownNames().map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+    <button type="button" id="raGo" class="pri" style="width:100%;margin-top:12px">Count this rack now</button>`,
+    {ok: 'Save', focus: false, onOpen: d => {
+      const u = () => document.querySelectorAll('#raSt [data-s]').forEach(b => b.classList.toggle('on', b.dataset.s === st)); u();
+      $('#raSt').onclick = e => { const b = e.target.closest('[data-s]'); if (b) { st = b.dataset.s; u(); } };
+      $('#raGo').onclick = () => { goNow = true; d.close('ok'); };
+    }});
+  if (!d) return;
+  let who = $('#raWho').value.trim();
+  if (goNow) { who = who || S.name; st = st || 'counting'; }
+  if (!S.racks[r] || who !== (R.who || '') || st !== (R.status || '')) setRack(r, {who, status: st});
+  if (goNow) { useRack(r); go('count'); } else renderAll();
+}
+
+function renderRacks() {
+  const st = rackStats(teamEvents()), names = rackNames(st), mine = $('#rMine').checked;
+  const list = names.filter(r => !mine || (S.racks[r] && S.racks[r].who === S.name));
+  const done = names.filter(r => S.racks[r] && S.racks[r].status === 'done').length;
+  $('#rSum').textContent = names.length ? `${done} of ${names.length} done` : '';
+  $('#rackList').innerHTML = list.map(r => {
+    const R = S.racks[r] || {}, s = st[r], status = R.status || (s ? 'counting' : '');
+    return `<li><button type="button" class="grow rk" data-rack="${esc(r)}"><b>${esc(r)}</b>${r === S.zone ? ' <span class="pill">you are here</span>' : ''}<br><span class="mute">${R.who ? esc(R.who) : 'Unassigned'}${s ? ` · ${s.skus.size} SKUs · ${s.n} scans` : ''}</span></button><span class="pill st-${status || 'open'}">${ST[status]}</span></li>`;
+  }).join('') || `<li class="mute">${names.length ? 'No racks assigned to you.' : 'No racks yet. Add them here, or pick a rack on the Count screen.'}</li>`;
+}
+$('#rMine').onchange = renderRacks;
+$('#rackList').onclick = e => { const b = e.target.closest('[data-rack]'); if (b) rackDialog(b.dataset.rack); };
+$('#rAdd').onclick = async () => {
+  const d = await ask(`<b>Add racks</b><p class="mute">Separate with commas. Ranges work: <span class="mono">1-12</span>, <span class="mono">A1-A8</span>.</p><input id="raNew" placeholder="e.g. 1-12, Cold room" autocomplete="off">`, {ok: 'Add'});
+  if (!d) return;
+  const add = parseRacks($('#raNew').value).filter(r => !S.racks[r]);
+  for (const r of add) setRack(r, {who: '', status: ''});
+  renderRacks(); toast(`${add.length} racks added`);
+};
+
+/* ---------- overview: what's counted and what's missing ---------- */
+function teamTotals() {
+  const tot = {}, racks = {};
+  for (const e of teamEvents()) { const s = skuOf(e); tot[s] = (tot[s] || 0) + e.q; if (e.zone) (racks[s] = racks[s] || new Set()).add(e.zone); }
+  return {tot, racks};
+}
+function renderItems() {
+  const o = S.ov;
+  if (S.blind && o.st === 'var') o.st = 'counted';
+  $('#oSt').value = o.st; $('#oStock').checked = o.stock; $('#oVar').classList.toggle('hide', S.blind);
+  const rs = rackNames();
+  $('#oRack').innerHTML = `<option value="*">All racks</option>` + rs.map(r => `<option value="${esc(r)}">Rack ${esc(r)}</option>`).join('');
+  $('#oRack').value = rs.includes(o.rack) ? o.rack : '*';
+  $('#oRack').classList.toggle('hide', o.st === 'missing');
+  document.querySelectorAll('#v-over .onh').forEach(x => x.classList.toggle('hide', S.blind));
+  $('#oPresets').innerHTML = S.presets.map((p, i) => `<span class="chip${p.q === o.q && p.st === o.st ? ' on' : ''}"><button type="button" data-pi="${i}">${esc(p.name)}</button><button type="button" data-px="${i}" aria-label="Remove ${esc(p.name)}">×</button></span>`).join('') + `<button type="button" class="chip add" id="oSave">+ Save filter</button>`;
+  if (!S.items) { $('#oProg').innerHTML = ''; $('#oRows').innerHTML = `<tr><td colspan="4" class="mute">Load the worksheet under Setup, or join a synced count, to see what's missing.</td></tr>`; return; }
+  const {tot, racks} = teamTotals();
+  const words = o.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const scope = S.order.filter(s => {
+    if (o.stock && !(onHand(s) || 0) && !(s in tot)) return false;
+    const t = (s + ' ' + S.items[s].d).toLowerCase();
+    return words.every(w => t.includes(w));
+  });
+  const nC = scope.filter(s => s in tot).length, pct = scope.length ? Math.floor(nC / scope.length * 100) : 0;
+  let list = o.st === 'missing' ? scope.filter(s => !(s in tot)) : o.st === 'counted' ? scope.filter(s => s in tot) : o.st === 'var' ? scope.filter(s => s in tot && tot[s] !== onHand(s)) : scope;
+  if (o.st !== 'missing' && $('#oRack').value !== '*') list = list.filter(s => racks[s] && racks[s].has(o.rack));
+  $('#oProg').innerHTML = `<div class="bar"><i style="width:${pct}%"></i></div><div class="mute">${nC} of ${scope.length} items counted (${pct}%) · <b>${scope.length - nC} missing</b>${words.length ? ` · filter "${esc(o.q.trim())}"` : ''}</div>`;
+  $('#oRows').innerHTML = list.slice(0, 500).map(s => {
+    const c = tot[s], oh = onHand(s);
+    return `<tr data-s="${esc(s)}"><td><span class="mono">${esc(s)}</span><br><span class="mute">${esc(desc(s))}</span></td><td class="n"><b>${c == null ? '–' : fmt(c)}</b></td><td class="n onh${S.blind ? ' hide' : ''}">${oh == null ? '' : fmt(oh)}</td><td class="mute" style="font-size:12px">${racks[s] ? esc([...racks[s]].sort(natSort).join(', ')) : ''}</td></tr>`;
+  }).join('') + (list.length > 500 ? `<tr><td colspan="4" class="mute">Showing 500 of ${list.length}. Narrow the filter.</td></tr>` : '') || `<tr><td colspan="4" class="mute">${o.st === 'missing' && scope.length ? 'Nothing missing here 🎉' : 'Nothing here'}</td></tr>`;
+}
+function renderOver() { renderRacks(); renderItems(); }
+const setOv = p => { Object.assign(S.ov, p); save(); renderItems(); };
+$('#oQ').value = S.ov.q;
+$('#oQ').oninput = e => setOv({q: e.target.value});
+$('#oSt').onchange = e => setOv({st: e.target.value});
+$('#oRack').onchange = e => setOv({rack: e.target.value});
+$('#oStock').onchange = e => setOv({stock: e.target.checked});
+$('#oRows').onclick = e => { const tr = e.target.closest('[data-s]'); if (tr) countIt(tr.dataset.s, {manual: 1}); };
+$('#oPresets').onclick = async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.pi) { const p = S.presets[+b.dataset.pi]; $('#oQ').value = p.q; return setOv({q: p.q, st: p.st, stock: p.stock}); }
+  if (b.dataset.px) { S.presets.splice(+b.dataset.px, 1); save(); return renderItems(); }
+  if (b.id === 'oSave') {
+    if (!S.ov.q.trim()) return toast('Type a filter first, e.g. SB2');
+    const d = await ask(`<b>Save this filter</b><p class="mute">Shows as a button here on this device.</p><input id="psN" value="${esc(S.ov.q.trim())}" placeholder="e.g. SB2 spare parts">`, {ok: 'Save'});
+    if (d && $('#psN').value.trim()) { S.presets.push({name: $('#psN').value.trim(), q: S.ov.q, st: S.ov.st, stock: S.ov.stock}); save(); renderItems(); }
+  }
+};
 
 /* ---------- my counts & export ---------- */
 function renderMine() {
   const zf = $('#zoneFilter'), sel = zf.value;
   const L = liveLog();
   const zones = [...new Set(L.map(e => e.zone || ''))];
-  zf.innerHTML = `<option value="*">All zones</option>` + zones.map(z => `<option value="${esc(z)}">${esc(z || '(no zone)')}</option>`).join('');
+  zf.innerHTML = `<option value="*">All racks</option>` + zones.map(z => `<option value="${esc(z)}">${esc(z ? 'Rack ' + z : '(no rack)')}</option>`).join('');
   if ([...zf.options].some(o => o.value === sel)) zf.value = sel;
   const log = zf.value && zf.value !== '*' ? L.filter(e => (e.zone || '') === zf.value) : L;
   const t = totalsOf(log), keys = Object.keys(t).filter(k => t[k] !== 0).sort();
@@ -329,7 +563,7 @@ $('#myRows').onclick = e => { const b = e.target.closest('[data-link]'); if (b) 
 function exportFile() {
   const now = new Date(), p = n => String(n).padStart(2, '0');
   const stamp = `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}`;
-  const data = {app: 'sb-stockcount', v: 1, dev: S.dev, who: S.name, sheet: S.meta && S.meta.title, exported: now.getTime(), aliases: S.aliases, log: S.log};
+  const data = {app: 'sb-stockcount', v: 1, dev: S.dev, who: S.name, sheet: S.meta && S.meta.title, exported: now.getTime(), aliases: S.aliases, info: S.info, racks: S.racks, log: S.log};
   const name = `count-${(S.name || 'device').replace(/[^\w-]+/g, '_')}-${stamp}.json`;
   return new File([JSON.stringify(data)], name, {type: 'application/json'});
 }
@@ -361,6 +595,7 @@ $('#mFiles').addEventListener('change', async ev => {
       const data = JSON.parse(await f.text());
       if (data.app !== 'sb-stockcount' || !Array.isArray(data.log)) throw new Error('not a count file');
       mFiles = mFiles.filter(x => x.name !== f.name); mFiles.push({name: f.name, data});
+      for (const [k, v] of Object.entries(data.info || {})) if (!S.info[k]) S.info[k] = v; // pieces per carton / piece weights from other devices
     } catch (e) { toast(`${f.name}: ${e.message}`); }
   }
   ev.target.value = ''; renderMerge();
@@ -487,8 +722,8 @@ async function api(path, opt = {}) {
   } finally { clearTimeout(to); }
 }
 const UPSERT = {Prefer: 'resolution=merge-duplicates,return=minimal'};
-const toRow = (e, c) => ({id: e.id, count_id: e.c || c, code: e.code, sku: e.sku || null, q: e.q, who: e.who, zone: e.zone || '', t: e.t, adj: !!e.adj, manual: !!e.manual, del: !!e.del, dev: S.dev});
-const fromRow = r => ({id: r.id, code: r.code, sku: r.sku, q: Number(r.q), who: r.who, zone: r.zone, t: r.t, adj: r.adj, manual: r.manual, del: r.del, dev: r.dev, synced: 1});
+const toRow = (e, c) => ({id: e.id, count_id: e.c || c, code: e.code, sku: e.sku || null, q: e.q, who: e.who, zone: e.zone || '', t: e.t, adj: !!e.adj, manual: !!e.manual, del: !!e.del, dev: S.dev, x: e.x || null});
+const fromRow = r => ({id: r.id, code: r.code, sku: r.sku, q: Number(r.q), who: r.who, zone: r.zone, t: r.t, adj: r.adj, manual: r.manual, del: r.del, dev: r.dev, x: r.x || null, synced: 1});
 
 async function syncNow() {
   if (!SY() || syncing) return renderSync();
@@ -511,6 +746,25 @@ async function syncNow() {
       await api('counts?on_conflict=id', {method: 'POST', headers: UPSERT, body: JSON.stringify([{id: c, title: S.meta.title, file: S.meta.file, items: {order: S.order, items: S.items}}])});
       S.itemsPend = 0;
     }
+    // 2b. remembered item data (shared by all counts) and racks of this count
+    const ip = Object.keys(S.infoPend);
+    if (ip.length) {
+      const rows = ip.map(k => { const i = S.info[k] || {}; return {sku: k, per: i.per ?? null, ug: i.ug ?? null, tare: i.tare ?? null, m: i.m || null, who: i.who || S.name || null}; }), sent = rows.map(r => JSON.stringify(S.info[r.sku]));
+      await api('item_info?on_conflict=sku', {method: 'POST', headers: UPSERT, body: JSON.stringify(rows)});
+      rows.forEach((r, i) => { if (JSON.stringify(S.info[r.sku]) === sent[i]) delete S.infoPend[r.sku]; });
+    }
+    const rp = Object.keys(S.racksPend);
+    if (rp.length) {
+      const rows = rp.map(r => ({count_id: c, rack: r, who: (S.racks[r] || {}).who || '', status: (S.racks[r] || {}).status || ''})), sent = rows.map(r => JSON.stringify(S.racks[r.rack]));
+      await api('racks?on_conflict=count_id,rack', {method: 'POST', headers: UPSERT, body: JSON.stringify(rows)});
+      rows.forEach((r, i) => { if (JSON.stringify(S.racks[r.rack]) === sent[i]) delete S.racksPend[r.rack]; });
+    }
+    const isince = S.infoAt ? new Date(new Date(S.infoAt).getTime() - 60000).toISOString() : '1970-01-01T00:00:00Z';
+    for (const r of await api(`item_info?updated_at=gt.${enc(isince)}&order=updated_at.asc&limit=10000`) || []) {
+      if (!S.infoPend[r.sku]) S.info[r.sku] = {per: num(r.per), ug: num(r.ug), tare: num(r.tare), m: r.m || undefined, who: r.who || undefined};
+      if (!S.infoAt || r.updated_at > S.infoAt) S.infoAt = r.updated_at;
+    }
+    for (const r of await api(`racks?count_id=eq.${enc(c)}&select=rack,who,status`) || []) if (!S.racksPend[r.rack]) S.racks[r.rack] = {who: r.who || '', status: r.status || ''};
     // 3. pull the item list if this device has no worksheet file of its own
     if (!(S.meta && S.meta.sheetPath)) {
       const head = await api(`counts?id=eq.${enc(c)}&select=updated_at`);
@@ -538,6 +792,7 @@ async function syncNow() {
   } catch (e) { syncErr = e.name === 'AbortError' ? 'timeout' : e.message; }
   syncing = false; save(); renderSync();
   if (view === 'merge') renderMerge();
+  if (view === 'over') renderOver();
   renderLast(); renderHeader();
 }
 function renderSync() {
@@ -549,12 +804,14 @@ function renderSync() {
   p.textContent = syncing ? 'Syncing…' : !navigator.onLine ? `Offline · ${n} waiting` : syncErr ? `Sync error${n ? ' · ' + n + ' waiting' : ''}` : n ? `${n} waiting` : 'Synced';
   p.title = syncErr || '';
 }
-$('#syncPill').onclick = () => { if (syncErr) ask(`<b>Sync error</b><p class="mute">${esc(syncErr)}</p><p class="mute">Your scans are safe on this device and will be sent when sync works again.</p>`, {ok: '', cancel: 'Close'}); else syncNow(); };
+$('#syncPill').onclick = () => { if (syncErr) ask(`<b>Sync error</b><p class="mute">${esc(syncErr)}</p>${/PGRST20[45]|42P01|42703|item_info|racks|'x'/.test(syncErr) ? '<p><b>The database needs updating for this app version:</b> run supabase.sql again in Supabase → SQL Editor.</p>' : ''}<p class="mute">Your scans are safe on this device and will be sent when sync works again.</p>`, {ok: '', cancel: 'Close'}); else syncNow(); };
 
 const setupCode = () => btoa(unescape(encodeURIComponent(JSON.stringify({u: S.sync.url, k: S.sync.key, c: S.sync.count}))));
 function applySync(u, k, c) {
   u = (u || '').trim(); k = (k || '').trim(); c = (c || '').trim();
-  if (c !== S.sync.count) { S.remote = {}; S.pullAt = null; S.itemsRemoteAt = null; if (S.meta && !S.meta.sheetPath) { S.items = null; S.order = []; S.meta = null; buildCi(); } if (S.items && S.meta && S.meta.sheetPath) S.itemsPend = 1; }
+  if (c !== S.sync.count) {
+    if (S.sync.count) { S.racks = {}; S.racksPend = {}; } else for (const r of Object.keys(S.racks)) S.racksPend[r] = 1; // racks made before sync go to the count
+    S.remote = {}; S.pullAt = null; S.itemsRemoteAt = null; if (S.meta && !S.meta.sheetPath) { S.items = null; S.order = []; S.meta = null; buildCi(); } if (S.items && S.meta && S.meta.sheetPath) S.itemsPend = 1; }
   S.sync = {url: u, key: k, count: c};
   for (const a of Object.keys(S.aliases)) S.aliasPend[a] = 1;
   save(); renderAll(); syncNow();
@@ -581,9 +838,27 @@ setInterval(syncNow, 15000);
 $('#blind').checked = S.blind; $('#beep').checked = S.beep;
 $('#blind').onchange = e => { S.blind = e.target.checked; save(); renderAll(); };
 $('#beep').onchange = e => { S.beep = e.target.checked; save(); };
+$('#camZoom').value = String(S.zoom); $('#camSize').value = S.camH;
+$('#camZoom').onchange = e => { S.zoom = +e.target.value; save(); applyCam(); };
+$('#camSize').onchange = e => { S.camH = e.target.value; save(); applyCamSize(); };
+function renderInfo() {
+  const q = $('#infoQ').value.trim().toLowerCase();
+  const ks = Object.keys(S.info).filter(k => (S.info[k].per || S.info[k].ug) && (!q || (k + ' ' + desc(k)).toLowerCase().includes(q))).sort(natSort);
+  $('#infoList').innerHTML = ks.slice(0, 200).map(k => { const i = S.info[k]; return `<li><div class="grow"><span class="mono">${esc(k)}</span><br><span class="mute">${[i.per ? fmt(i.per) + ' per carton' : '', i.ug ? fmt(i.ug) + ' g per piece' + (i.tare ? ', bag ' + fmt(i.tare) + ' g' : '') : ''].filter(Boolean).join(' · ')}</span></div><button data-ik="${esc(k)}">Edit</button></li>`; }).join('') || '<li class="mute">Nothing yet. Filled in the first time someone counts by carton or weight.</li>';
+}
+$('#infoQ').oninput = renderInfo;
+$('#infoList').onclick = async e => {
+  const b = e.target.closest('[data-ik]'); if (!b) return;
+  const k = b.dataset.ik, i = S.info[k] || {};
+  const d = await ask(`<b>${esc(k)}</b><p class="mute">${esc(desc(k))}</p><label class="fl">Pieces per carton<input id="ieP" inputmode="decimal" value="${dv(i.per)}"></label><div class="g2"><label class="fl">One piece weighs (g)<input id="ieU" inputmode="decimal" value="${dv(i.ug)}"></label><label class="fl">Bag / box (g)<input id="ieT" inputmode="decimal" value="${dv(i.tare)}"></label></div><p class="mute">Leave a field empty to forget it.</p>`, {ok: 'Save'});
+  if (!d) return;
+  S.info[k] = {...i, per: num($('#ieP').value), ug: num($('#ieU').value), tare: num($('#ieT').value), who: S.name}; S.infoPend[k] = 1;
+  save(); renderInfo(); syncSoon();
+};
 function renderSetup() {
   $('#sheetInfo').innerHTML = S.meta ? `<b>${esc(S.meta.file)}</b> — ${S.meta.count} items${S.meta.dup ? `, <span class="neg">${S.meta.dup} duplicate SKUs ignored</span>` : ''}<br>${esc(S.meta.title)}` : 'None loaded.';
   const a = Object.entries(S.aliases);
+  renderInfo();
   $('#aliasList').innerHTML = a.length ? a.map(([c, s]) => `<li><span class="mono grow">${esc(c)} → ${esc(s)}</span><button data-rma="${esc(c)}">Remove</button></li>`).join('') : '<li class="mute">None</li>';
   $('#syUrl').value = S.sync.url; $('#syKey').value = S.sync.key; $('#syCount').value = S.sync.count;
   $('#syState').textContent = SY() ? `Sync on — count "${S.sync.count}"` : 'Sync off — scans stay on this device until exported.';
@@ -595,7 +870,7 @@ $('#aliasList').onclick = e => { const b = e.target.closest('[data-rma]'); if (b
 let view = 'count';
 function go(v) {
   view = v;
-  for (const s of ['count', 'list', 'merge', 'setup']) $('#v-' + s).classList.toggle('hide', s !== v);
+  for (const s of ['count', 'over', 'list', 'merge', 'setup']) $('#v-' + s).classList.toggle('hide', s !== v);
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
   if (v !== 'count' && camOn) stopCam();
   renderAll(); window.scrollTo(0, 0);
@@ -604,6 +879,7 @@ window.go = go;
 document.querySelector('nav').onclick = e => { const b = e.target.closest('[data-v]'); if (b) go(b.dataset.v); };
 function renderAll() {
   renderHeader(); renderRecent(); renderLast(); renderSync();
+  if (view === 'over') renderOver();
   if (view === 'list') renderMine();
   if (view === 'merge') renderMerge();
   if (view === 'setup') renderSetup();

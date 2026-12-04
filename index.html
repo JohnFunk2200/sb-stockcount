@@ -21,8 +21,8 @@ header .sync[data-s=wait]::before,header .sync[data-s=busy]::before{background:v
 header .sync[data-s=off]::before{background:#888}header .sync[data-s=err]::before{background:var(--bad)}
 header .who{font-size:13px;background:#2a2a2a;border:0;color:#fff;border-radius:20px;padding:6px 12px;min-height:34px}
 main{max-width:760px;margin:0 auto;padding:14px}
-nav{position:fixed;bottom:0;left:0;right:0;background:var(--card);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(4,1fr);padding-bottom:env(safe-area-inset-bottom);z-index:5}
-nav button{background:none;border:0;color:var(--mute);font:600 13px system-ui;padding:12px 0 14px;min-height:60px}
+nav{position:fixed;bottom:0;left:0;right:0;background:var(--card);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(5,1fr);padding-bottom:env(safe-area-inset-bottom);z-index:5}
+nav button{background:none;border:0;color:var(--mute);font:600 12px system-ui;padding-left:0;padding-right:0;padding:12px 0 14px;min-height:60px}
 nav button.on{color:var(--ink);box-shadow:inset 0 3px 0 var(--acc)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
 h2{font-size:15px;margin:0 0 10px;color:var(--mute);font-weight:600}
@@ -35,12 +35,29 @@ input,select{font:16px system-ui;padding:10px 12px;border-radius:10px;border:1px
 input:focus,button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
 label.chk{display:flex;gap:10px;align-items:center;min-height:44px}
 label.chk input{width:22px;height:22px;min-height:0}
-#reader{width:100%;border-radius:12px;overflow:hidden;background:#000;display:none}
-#reader.on{display:block}
-#reader video{width:100%!important}
-.qty{display:flex;align-items:center;gap:6px}
-.qty button{width:48px;padding:0;font-size:22px}
-.qty input{width:80px;text-align:center;font-size:20px;font-weight:700}
+#camWrap{position:relative;height:var(--camh,36vh);border-radius:12px;overflow:hidden;background:#000}
+#reader{position:absolute;left:0;right:0;top:50%;transform:translateY(-50%)}
+#reader video{width:100%!important;display:block}
+.camfab{position:absolute;right:8px;bottom:8px;z-index:2;background:#000b;color:#fff;border-color:#fff5;min-height:40px;font-size:14px}
+.camfab.on{background:#ffd60a;color:#000;border-color:#ffd60a}
+.seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{flex:1;border:0;border-radius:0;background:var(--bg);font-size:15px;padding:10px 4px}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button.on{background:var(--acc);color:#fff}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+label.fl{display:block;font-size:13px;color:var(--mute);margin-top:8px}
+label.fl input,label.fl select{margin-top:4px}
+input.big{font-size:22px;font-weight:700}
+.qres{margin-top:14px;font-size:15px}.qres b{font-size:30px}
+details summary{cursor:pointer;min-height:32px}
+.bar{height:10px;border-radius:6px;background:var(--bg);border:1px solid var(--line);overflow:hidden;margin-bottom:6px}.bar i{display:block;height:100%;background:var(--ok)}
+.chip{display:inline-flex;border:1px solid var(--line);border-radius:20px;overflow:hidden;background:var(--bg)}
+.chip button{border:0;border-radius:0;background:none;min-height:36px;padding:4px 10px;font-size:14px}
+.chip.on{border-color:var(--acc)}.chip.on button:first-child{color:var(--acc)}
+.chip.add{padding:4px 12px;min-height:38px;font-size:14px;color:var(--mute)}
+.rk{text-align:left;border:0;background:none;padding:0;min-height:0;font-weight:400}
+.pill.st-done{background:var(--ok);color:#fff;border-color:var(--ok)}.pill.st-counting{background:var(--warn);color:#000;border-color:var(--warn)}
+tr[data-s]{cursor:pointer}
 .last{border-left:6px solid var(--ok)}
 .last.unk{border-left-color:var(--bad)}
 .last .sku{font:700 24px ui-monospace,Menlo,Consolas,monospace;word-break:break-all}
@@ -88,21 +105,13 @@ dialog::backdrop{background:#0008}
   <div class="card">
     <div class="row" style="margin-bottom:10px">
       <button class="pri grow" id="camBtn">Start camera</button>
-      <button id="zoneBtn">Zone: –</button>
+      <button id="zoneBtn">Rack: –</button>
     </div>
-    <div id="reader"></div>
+    <div id="camWrap" class="hide"><div id="reader"></div><button type="button" id="torchBtn" class="camfab hide">Light</button></div>
     <div class="row" style="margin-top:10px">
       <input id="codeIn" class="grow mono" placeholder="Scan (USB scanner) or type SKU, Enter" autocomplete="off" autocapitalize="characters" spellcheck="false">
     </div>
-    <div class="row" style="margin-top:10px;justify-content:space-between">
-      <div class="qty">
-        <button id="qMinus" aria-label="Less">−</button>
-        <input id="qIn" type="number" inputmode="numeric" value="1" min="1" aria-label="Quantity per scan">
-        <button id="qPlus" aria-label="More">+</button>
-      </div>
-      <label class="chk mute"><input type="checkbox" id="qLock"> keep qty</label>
-    </div>
-    <div class="mute" style="margin-top:4px">Qty is added per scan. Set it before scanning a full carton.</div>
+    <div class="mute" style="margin-top:6px">Each scan asks how many: loose pieces, cartons, or by weight.</div>
   </div>
 
   <div class="card last hide" id="lastCard">
@@ -134,6 +143,28 @@ dialog::backdrop{background:#0008}
   <div class="card">
     <h2>Recent scans</h2>
     <ul class="list" id="recent"></ul>
+  </div>
+</section>
+
+<!-- OVERVIEW -->
+<section id="v-over" class="hide">
+  <div class="card">
+    <div class="row" style="margin-bottom:6px"><h2 class="grow" style="margin:0">Racks <span id="rSum" style="font-weight:400"></span></h2><button id="rAdd">Add racks…</button></div>
+    <label class="chk mute"><input type="checkbox" id="rMine"> Only racks assigned to me</label>
+    <ul class="list" id="rackList"></ul>
+  </div>
+  <div class="card">
+    <h2>Items</h2>
+    <div class="row" id="oPresets" style="margin-bottom:8px"></div>
+    <input id="oQ" placeholder="Filter by SKU or description, e.g. SB2" autocomplete="off">
+    <div class="row" style="margin-top:8px">
+      <select id="oSt" class="grow"><option value="missing">Not counted yet</option><option value="counted">Counted</option><option value="var" id="oVar">Counted, differs from on hand</option><option value="all">All items</option></select>
+      <select id="oRack" class="grow"></select>
+    </div>
+    <label class="chk mute"><input type="checkbox" id="oStock"> Skip items with 0 on hand (unless counted)</label>
+    <div id="oProg" style="margin:6px 0 10px"></div>
+    <div class="scroll"><table><thead><tr><th>SKU</th><th class="n">Team count</th><th class="n onh">On hand</th><th>Racks</th></tr></thead><tbody id="oRows"></tbody></table></div>
+    <div class="mute" style="margin-top:6px">Tap an item to count it without scanning.</div>
   </div>
 </section>
 
@@ -179,7 +210,7 @@ dialog::backdrop{background:#0008}
       <select id="mFilter" class="grow">
         <option value="counted">Counted items</option>
         <option value="var">Variance only</option>
-        <option value="multi">Counted by several people/zones</option>
+        <option value="multi">Counted by several people/racks</option>
         <option value="uncounted">Not counted (on hand ≠ 0)</option>
         <option value="all">All items</option>
       </select>
@@ -227,6 +258,20 @@ dialog::backdrop{background:#0008}
     <label class="chk"><input type="checkbox" id="beep" checked> Beep and vibrate on scan</label>
   </div>
   <div class="card">
+    <h2>Camera</h2>
+    <div class="g2">
+      <label class="fl">Zoom<select id="camZoom"><option value="1">Off (1×)</option><option value="1.5">1.5×</option><option value="2">2×</option><option value="3">3×</option></select></label>
+      <label class="fl">Camera window<select id="camSize"><option value="S">Small</option><option value="M">Medium</option><option value="L">Large</option></select></label>
+    </div>
+    <div class="mute" style="margin-top:6px">Zoom lets you hold the phone further back, where it can focus. A Light button appears on the camera when the phone supports it. Some phones, iPhones especially, don't let websites zoom or use the light.</div>
+  </div>
+  <div class="card">
+    <h2>Pieces per carton &amp; piece weights</h2>
+    <div class="mute" style="margin-bottom:8px">Remembered the first time someone counts an item by carton or weight. Shared with the team when sync is on.</div>
+    <input id="infoQ" placeholder="Search" autocomplete="off">
+    <ul class="list" id="infoList"></ul>
+  </div>
+  <div class="card">
     <h2>Barcode links</h2>
     <div class="mute" style="margin-bottom:8px">Barcodes that aren't a SKU (e.g. EAN) get linked once and are remembered. Links travel with count files.</div>
     <ul class="list" id="aliasList"></ul>
@@ -238,6 +283,7 @@ dialog::backdrop{background:#0008}
 
 <nav>
   <button data-v="count" class="on">Count</button>
+  <button data-v="over">Overview</button>
   <button data-v="list">My counts</button>
   <button data-v="merge">Merge</button>
   <button data-v="setup">Setup</button>

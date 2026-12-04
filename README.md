@@ -19,7 +19,7 @@ Netlify Drop (drag the folder onto app.netlify.com/drop) also works.
 ## Live sync setup (Supabase, free tier, ~5 min)
 
 1. Create a free project at supabase.com.
-2. SQL Editor → New query → paste `supabase.sql` → Run.
+2. SQL Editor → New query → paste `supabase.sql` → Run. Run it again after app updates that add tables (it's safe to rerun; nothing is deleted).
 3. Project Settings → API keys: copy the project URL and the publishable key (`sb_publishable_…`; the legacy anon key also works).
 4. In the app on your PC: Setup → Live sync → Configure manually → URL, key, count name (e.g. `2026-12 Warehouse`) → Save & sync.
 5. Load the NetSuite worksheet on the same device. Its item list gets published to the count, so counters don't need the file.
@@ -34,12 +34,23 @@ Security: anyone with the app's key can read and add counts (not delete). That's
 ## Workflow (without sync)
 
 1. **Before the count (online):** export the Physical Inventory Worksheet from NetSuite and email it to the counters. Each counter opens the app, goes to Setup and loads the .xlsx, then sets their name.
-2. **Counting (offline):** pick a zone, start the camera (or use a USB scanner on a PC, which types into the scan field and presses Enter). Each scan adds the qty, which defaults to 1. Set a qty before scanning a full carton. To scan the same box type again, move the barcode out of view and back in.
+2. **Counting (offline):** pick a rack, start the camera (or use a USB scanner on a PC, which types into the scan field and presses Enter). Each scan asks how many, in one of three ways:
+   - **Loose:** number of pieces.
+   - **Carton:** number of master cartons × pieces per carton.
+   - **Weight:** total grams on the scale minus the bag/box, divided by the weight of one piece. "Weigh a sample" works out the piece weight the first time.
+
+   Pieces per carton, piece weight, bag weight and the last method are remembered per SKU, shared with the team via sync, and kept for future counts. Edit them under Setup. To scan the same box type again, move the barcode out of view and back in.
 3. **Unknown barcodes** (not a SKU in the worksheet, e.g. an EAN) can be linked to a SKU once, and the link is remembered and shared via the count files.
 4. **After:** My counts → Send my counts (share sheet or download). Send the .json to the person merging.
 5. **Merge (PC):** load the same worksheet in Setup, then Merge → add all .json files. Review variance and "counted by several" (possible double counts). Then download the filled worksheet: only the Physical Count cells are changed, and the rest is NetSuite's original file. Import as usual.
 
 Uncounted items are left blank by default. Tick "Set uncounted items to 0" only if the count covered the whole warehouse.
+
+## Racks and overview
+
+The **Overview** tab has:
+- **Racks:** add racks (ranges like `1-12` or `A1-A8` work), assign them to counters, and mark them Open, Counting or Done. Picking a rack on the Count screen makes it yours if nobody has it. Every scan is tagged with the current rack.
+- **Items:** progress and the list of items not counted yet (or counted, or differing from on hand), filtered by text such as `SB2` and by rack. Save a filter, e.g. "SB2 spare parts", as a button. Tap an item to count it without scanning.
 
 ## Data
 
