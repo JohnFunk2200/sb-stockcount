@@ -1,6 +1,6 @@
 /* SB Stock Count — offline counting for NetSuite Physical Inventory Worksheets */
 {
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const LS = 'sbc_state', LS_SHEET = 'sbc_sheet';
@@ -25,13 +25,17 @@ buildCi();
 let toastT;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 1800); }
 
-function ask(html, {ok = 'OK', cancel = 'Cancel', onOpen, validate, focus = true} = {}) {
+function ask(html, {ok = 'OK', cancel = 'Cancel', onOpen, validate, onOk, focus = true} = {}) {
   return new Promise(res => {
     const d = $('#dlg'), body = $('#dlgBody');
     body.innerHTML = html; body.onclick = body.oninput = null;
     $('#dlgOk').textContent = ok; $('#dlgOk').classList.toggle('hide', !ok);
     $('#dlgCancel').textContent = cancel;
-    const okIf = e => { if (validate && !validate()) { if (e) e.preventDefault(); return false; } return true; };
+    let busy = false;
+    const okIf = !onOk ? (e => { if (validate && !validate()) { if (e) e.preventDefault(); return false; } return true; })
+      : (e => { if (e) e.preventDefault(); if (busy) return false; busy = true; $('#dlgOk').disabled = true;
+          Promise.resolve(onOk()).catch(() => false).then(r => { busy = false; $('#dlgOk').disabled = false; if (r) d.close('ok'); }); return false; });
+    $('#dlgOk').disabled = false;
     $('#dlgOk').onclick = okIf;
     // Enter in a field means OK (the form's default button would otherwise be Cancel)
     body.onkeydown = e => { if (e.key === 'Enter' && ok && e.target.tagName === 'INPUT') { e.preventDefault(); if (okIf()) d.close('ok'); } };
@@ -172,8 +176,7 @@ async function readXlsx(buf) {
 function b64(buf) { let s = ''; const u = new Uint8Array(buf); for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
 function unb64(s) { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
 
-$('#sheetIn').addEventListener('change', async ev => {
-  const f = ev.target.files[0]; if (!f) return;
+async function loadSheet(f) {
   try {
     const buf = await f.arrayBuffer();
     const p = await readXlsx(buf);
@@ -184,9 +187,10 @@ $('#sheetIn').addEventListener('change', async ev => {
     S.itemsPend = 1; // publish item list to the team count
     save(); renderAll(); syncSoon();
     toast(`Loaded ${p.order.length} items`);
-  } catch (e) { ask(`<b>Couldn't read that file</b><p class="mute">${esc(e.message)}</p>`, {ok: '', cancel: 'Close'}); }
-  ev.target.value = '';
-});
+    return true;
+  } catch (e) { await ask(`<b>Couldn't read that file</b><p class="mute">${esc(e.message)}</p>`, {ok: '', cancel: 'Close'}); return false; }
+}
+$('#sheetIn').addEventListener('change', async ev => { const f = ev.target.files[0]; if (f) await loadSheet(f); ev.target.value = ''; });
 
 /* ---------- counting ---------- */
 let last = null; // last event
@@ -462,6 +466,7 @@ function renderHeader() {
   $('#whoBtn').textContent = S.name || 'Set name';
   $('#zoneBtn').textContent = 'Rack: ' + (S.zone || '–');
   $('#noSheet').classList.toggle('hide', !!S.items);
+  $('#noCount').classList.toggle('hide', SY());
   $('#noSheetTxt').textContent = SY() ? `Waiting for the item list from count "${S.sync.count}". It arrives by itself once the PC running the count has loaded the worksheet and shows Synced.` : 'Scans still work, but SKUs can\'t be checked.';
 }
 
@@ -778,11 +783,11 @@ function SY() { return !!(S.sync && S.sync.url && S.sync.key && S.sync.count); }
 let syncing = false, syncErr = '', lastOk = 0, syncT;
 function syncSoon() { clearTimeout(syncT); syncT = setTimeout(syncNow, 1500); }
 const enc = encodeURIComponent;
-async function api(path, opt = {}) {
+async function api(path, opt = {}, cn = S.sync) {
   const ac = new AbortController(), to = setTimeout(() => ac.abort(), 15000);
   try {
-    const r = await fetch(S.sync.url.replace(/\/+$/, '') + '/rest/v1/' + path, {...opt, signal: ac.signal,
-      headers: {apikey: S.sync.key, ...(S.sync.key.startsWith('eyJ') ? {Authorization: 'Bearer ' + S.sync.key} : {}), 'Content-Type': 'application/json', ...(opt.headers || {})}});
+    const r = await fetch(cn.url.replace(/\/+$/, '') + '/rest/v1/' + path, {...opt, signal: ac.signal,
+      headers: {apikey: cn.key, ...(cn.key.startsWith('eyJ') ? {Authorization: 'Bearer ' + cn.key} : {}), 'Content-Type': 'application/json', ...(opt.headers || {})}});
     const txt = await r.text();
     if (!r.ok) throw new Error(`${r.status} ${txt.slice(0, 140)}`);
     return txt ? JSON.parse(txt) : null;
@@ -911,7 +916,72 @@ function applyCode(code) {
   try { const o = parseCode(code); applySync(o.u, o.k, o.c); toast(`Joined count "${o.c}"`); return true; }
   catch (e) { toast('Invalid setup code'); return false; }
 }
-$('#sySave').onclick = () => applySync($('#syUrl').value, $('#syKey').value, $('#syCount').value);
+/* ---------- start a new count ---------- */
+// "https://xxxx.supabase.co/rest/v1/", "xxxx.supabase.co" or just the project id → https://xxxx.supabase.co
+function normUrl(u) {
+  u = (u || '').trim().replace(/\/rest\/v1\/?$/, '').replace(/\/+$/, '');
+  if (/^[a-z0-9]{15,}$/.test(u)) return `https://${u}.supabase.co`;
+  if (u && !/^https?:\/\//.test(u)) u = 'https://' + u;
+  return u;
+}
+// checks the URL, the key and that supabase.sql has been run; returns '' when all is well
+async function testConn(cn) {
+  if (!/^https:\/\/[^/]+$/.test(cn.url)) return 'The URL should look like https://xxxx.supabase.co (Supabase → Project Settings → API).';
+  if (!cn.key) return 'Paste the publishable key (sb_publishable_…).';
+  try {
+    for (const q of ['counts?select=id&limit=1', 'scans?select=x&limit=1', 'item_info?select=sku&limit=1', 'racks?select=rack&limit=1']) await api(q, {}, cn);
+    return '';
+  } catch (e) {
+    const m = e.message || '';
+    if (e.name === 'AbortError' || e instanceof TypeError) return "Can't reach that URL. Check it, and that this computer is online.";
+    if (/^40[13]/.test(m) && /api key|apikey|JWT|Invalid/i.test(m)) return 'Supabase did not accept the key. Copy the publishable key again (Project Settings → API keys).';
+    if (/42501|PGRST20[45]|42P01|42703/.test(m)) return 'The database is not set up for this app version. Run supabase.sql in Supabase → SQL Editor, then try again.';
+    return 'Connection failed: ' + m;
+  }
+}
+async function startCount() {
+  const now = new Date(), p2 = n => String(n).padStart(2, '0');
+  const suggest = `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())} Stock count`;
+  const hasConn = !!(S.sync.url && S.sync.key), loose = S.log.filter(e => !e.c && !e.del).length;
+  let file = null, warned = '';
+  await ask(`<b style="font-size:18px">Start a new count</b>
+    <label class="fl">Name of the count<input id="ncName" value="${esc(suggest)}" autocomplete="off"></label>
+    <p class="mute" style="margin:4px 0 0">Use a new name for each stock count. Old counts stay in the database.</p>
+    <label class="fl">NetSuite worksheet (.xlsx)<input type="file" id="ncFile" accept=".xlsx"></label>
+    ${S.meta && S.meta.sheetPath ? `<p class="mute" style="margin:4px 0 0">Or keep the one already loaded: ${esc(S.meta.file)} (${S.meta.count} items).</p>` : ''}
+    <details style="margin-top:12px"${hasConn ? '' : ' open'}><summary>Database connection${hasConn ? ' <span class="pos">· saved ✓</span>' : ''}</summary>
+      <p class="mute" style="margin:6px 0 0">Set once on this computer. It only changes if you move to another Supabase project. Counters never need it: the join code carries it.</p>
+      <label class="fl">Supabase project URL<input id="ncUrl" value="${esc(S.sync.url)}" placeholder="https://xxxx.supabase.co" autocomplete="off" spellcheck="false"></label>
+      <label class="fl">Publishable key<input id="ncKey" value="${esc(S.sync.key)}" placeholder="sb_publishable_…" autocomplete="off" spellcheck="false"></label>
+    </details>
+    ${loose ? `<label class="chk mute"><input type="checkbox" id="ncLoose"> Add the ${loose} scans already on this device (not part of any count) to this count</label>` : ''}
+    <div id="ncMsg" class="mute" style="margin-top:8px"></div>`,
+    {ok: 'Start count', focus: false, onOpen: () => {
+      $('#ncFile').onchange = e => { file = e.target.files[0] || null; };
+      $('#dlgBody').oninput = () => { warned = ''; $('#dlgOk').textContent = 'Start count'; };
+    }, onOk: async () => {
+      const msg = (t, bad = true) => { $('#ncMsg').textContent = t; $('#ncMsg').classList.toggle('neg', bad); };
+      const name = $('#ncName').value.trim(), cn = {url: normUrl($('#ncUrl').value), key: $('#ncKey').value.trim()};
+      if (!name) return msg('Give the count a name.'), false;
+      if (!file && !(S.meta && S.meta.sheetPath) && warned !== 'nofile') { warned = 'nofile'; $('#dlgOk').textContent = 'Start without worksheet'; return msg('No worksheet chosen. Counters will not see item names or what is missing. Choose one, or press again to start without.'), false; }
+      msg('Checking the connection…', false);
+      const err = await testConn(cn);
+      if (err) { if (!$('#dlgBody details').open) $('#dlgBody details').open = true; return msg(err), false; }
+      if (warned !== 'exists:' + name) {
+        const ex = await api(`counts?id=eq.${enc(name)}&select=id`, {}, cn).catch(() => []), sc = await api(`scans?count_id=eq.${enc(name)}&select=id&limit=1`, {}, cn).catch(() => []);
+        if ((ex && ex.length) || (sc && sc.length)) { warned = 'exists:' + name; $('#dlgOk').textContent = 'Continue that count'; return msg(`A count called "${name}" already exists. Press again to continue it, or change the name to start a fresh one.`), false; }
+      }
+      if (file && !(await loadSheet(file))) return msg('The worksheet could not be read.'), false;
+      if (!(loose && $('#ncLoose') && $('#ncLoose').checked)) for (const e of S.log) if (!e.c) e.c = '(no count)'; // keep earlier loose scans out of this count
+      S.sync = {...S.sync, url: cn.url, key: cn.key};
+      applySync(cn.url, cn.key, name);
+      return true;
+    }}).then(d => { if (d) setTimeout(() => { toast(`Count "${S.sync.count}" started`); $('#syCopy').click(); }, 300); });
+}
+$('#startCount').onclick = startCount;
+$('#ncStart').onclick = startCount;
+$('#ncJoin').onclick = () => { go('setup'); $('#syScan').click(); };
+$('#sySave').onclick = () => applySync(normUrl($('#syUrl').value), $('#syKey').value, $('#syCount').value);
 $('#syOff').onclick = () => { S.sync = {url: S.sync.url, key: S.sync.key, count: ''}; save(); renderAll(); toast('Sync off'); };
 $('#syApply').onclick = () => { if (applyCode($('#syCode').value)) $('#syCode').value = ''; };
 $('#syCopy').onclick = async () => {
@@ -966,7 +1036,8 @@ function renderSetup() {
   renderInfo();
   $('#aliasList').innerHTML = a.length ? a.map(([c, s]) => `<li><span class="mono grow">${esc(c)} → ${esc(s)}</span><button data-rma="${esc(c)}">Remove</button></li>`).join('') : '<li class="mute">None</li>';
   $('#syUrl').value = S.sync.url; $('#syKey').value = S.sync.key; $('#syCount').value = S.sync.count;
-  $('#syState').textContent = SY() ? `Sync on — count "${S.sync.count}"` : 'Sync off — scans stay on this device until exported.';
+  $('#syState').innerHTML = SY() ? `Counting on <b>"${esc(S.sync.count)}"</b> · synced with the team` : 'Not in a count: scans stay on this device until exported.';
+  $('#syCopy').classList.toggle('hide', !SY());
   $('#appInfo').textContent = `Version ${VERSION} · device ${S.dev} · ${S.log.length} scans stored · ${navigator.onLine ? 'online' : 'offline'}`;
 }
 $('#aliasList').onclick = e => { const b = e.target.closest('[data-rma]'); if (b) { delete S.aliases[b.dataset.rma]; for (const x of S.log) x.sku = resolve(x.code); save(); renderAll(); } };

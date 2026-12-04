@@ -21,8 +21,7 @@ Netlify Drop (drag the folder onto app.netlify.com/drop) also works.
 1. Create a free project at supabase.com.
 2. SQL Editor → New query → paste `supabase.sql` → Run. Run it again after app updates that add tables (it's safe to rerun; nothing is deleted).
 3. Project Settings → API keys: copy the project URL and the publishable key (`sb_publishable_…`; the legacy anon key also works).
-4. In the app on your PC: Setup → Live sync → Configure manually → URL, key, count name (e.g. `2026-12 Warehouse`) → Save & sync.
-5. Load the NetSuite worksheet on the same device. Its item list gets published to the count, so counters don't need the file.
+4. In the app on your PC: **Start a new count** (Count screen or Setup). Give it a name, choose the NetSuite worksheet, and the first time paste the URL and key. They're remembered, and only change if you move to another Supabase project. The app checks the connection before starting. The worksheet's item list is published to the count, so counters don't need the file.
 6. "Invite other counters…" shows a QR code, a link and a join code. Counters open the app → Setup → **Scan join code** and point it at the QR, or open the link, or type the code under Setup → Join. On iPhone, use Scan join code inside the Home Screen app, because iOS keeps home-screen apps' storage separate from Safari.
 
 How it works: every scan is saved on the phone first. Every 15 s, after each scan, and when the connection returns, the app pushes unsynced scans and pulls everyone else's. Each scan has a unique id, so a retry after a dropped connection can never double count. Undo is a soft delete, so it syncs too. The header shows `Synced`, `N waiting` or `Offline · N waiting`.
