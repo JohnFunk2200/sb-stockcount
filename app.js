@@ -1,6 +1,6 @@
 /* SB Stock Count — offline counting for NetSuite Physical Inventory Worksheets */
 {
-const VERSION = '1.1.1';
+const VERSION = '1.1.2';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const LS = 'sbc_state', LS_SHEET = 'sbc_sheet';
@@ -183,8 +183,16 @@ async function startCam() {
     qr = qr || new Html5Qrcode('reader', {verbose: false, experimentalFeatures: {useBarCodeDetectorIfSupported: true},
       formatsToSupport: [F.CODE_128, F.CODE_39, F.CODE_93, F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.ITF, F.CODABAR, F.QR_CODE, F.DATA_MATRIX]});
     $('#reader').classList.add('on');
-    await qr.start({facingMode: 'environment'}, {fps: 12, aspectRatio: 1.5,
+    await qr.start({facingMode: 'environment'}, {fps: 12,
+      videoConstraints: {facingMode: 'environment', width: {ideal: 1920}, height: {ideal: 1080}},
       qrbox: (w, h) => ({width: Math.floor(w * 0.88), height: Math.max(60, Math.floor(Math.min(h * 0.5, 180)))})}, onDecode, () => {});
+    // sharper reads: continuous autofocus, and ~2x zoom so the phone can stay far enough back to focus
+    try {
+      const caps = qr.getRunningTrackCapabilities() || {}, adv = [];
+      if ((caps.focusMode || []).includes('continuous')) adv.push({focusMode: 'continuous'});
+      if (caps.zoom && caps.zoom.max > 1) adv.push({zoom: Math.max(caps.zoom.min || 1, Math.min(caps.zoom.max, 2))});
+      if (adv.length) await qr.applyVideoConstraints({advanced: adv});
+    } catch (e) {}
     camOn = true; $('#camBtn').textContent = 'Stop camera'; $('#camBtn').classList.replace('pri', 'dark');
   } catch (e) {
     $('#reader').classList.remove('on');
