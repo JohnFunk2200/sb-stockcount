@@ -58,6 +58,7 @@ details summary{cursor:pointer;min-height:32px}
 .rk{text-align:left;border:0;background:none;padding:0;min-height:0;font-weight:400}
 .pill.st-done{background:var(--ok);color:#fff;border-color:var(--ok)}.pill.st-counting{background:var(--warn);color:#000;border-color:var(--warn)}
 tr[data-s]{cursor:pointer}
+.qr{background:#fff;border-radius:10px;padding:6px;max-width:260px;margin:10px auto}.qr svg{display:block;width:100%;height:auto}
 .kp{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:12px}
 .kp button{min-height:50px;font-size:22px;padding:0;background:var(--bg)}
 .kp button.op{font-size:20px;color:var(--acc)}
@@ -243,7 +244,8 @@ dialog::backdrop{background:#0008}
   <div class="card">
     <h2>Live sync</h2>
     <div id="syState" class="mute" style="margin-bottom:8px"></div>
-    <div class="row"><input id="syCode" class="grow" placeholder="Paste setup code"><button id="syApply">Join</button></div>
+    <button id="syScan" class="pri" style="width:100%">Scan join code</button>
+    <div class="row" style="margin-top:8px"><input id="syCode" class="grow" placeholder="…or type/paste the code" autocomplete="off" autocapitalize="off" spellcheck="false"><button id="syApply">Join</button></div>
     <details style="margin-top:10px"><summary class="mute" style="min-height:32px">Configure manually (whoever runs the count)</summary>
       <div style="display:grid;gap:8px;margin-top:8px">
         <input id="syUrl" placeholder="Supabase project URL (https://xxxx.supabase.co)" autocomplete="off">
@@ -302,6 +304,7 @@ dialog::backdrop{background:#0008}
 
 <script src="lib/jszip.min.js"></script>
 <script src="lib/html5-qrcode.min.js"></script>
+<script src="lib/qrcode.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

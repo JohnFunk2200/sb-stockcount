@@ -1,6 +1,6 @@
 /* SB Stock Count — offline counting for NetSuite Physical Inventory Worksheets */
 {
-const VERSION = '1.2.1';
+const VERSION = '1.3.0';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const LS = 'sbc_state', LS_SHEET = 'sbc_sheet';
@@ -100,6 +100,13 @@ function totalsOf(log) { const m = {}; for (const e of log) { if (e.del) continu
 const liveLog = () => S.log.filter(e => !e.del);
 
 /* ---------- worksheet parsing ---------- */
+// no recognised name column: use the column right after Item (unless it's On Hand / Physical Count)
+function nextCol(c, avoid) {
+  if (!c) return undefined;
+  let n = 0; for (const ch of c) n = n * 26 + ch.charCodeAt(0) - 64;
+  let s = ''; for (n++; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + (n - 1) % 26) + s;
+  return avoid.includes(s) ? undefined : s;
+}
 async function readXlsx(buf) {
   const zip = await JSZip.loadAsync(buf);
   const P = new DOMParser();
@@ -138,7 +145,12 @@ async function readXlsx(buf) {
   let hdr = null, cols = {};
   for (const row of rows) {
     const inv = {}; for (const [c, v] of Object.entries(row.cells)) inv[norm(v)] = c;
-    if (inv['item'] && inv['physical count']) { hdr = row.r; cols = {item: inv['item'], desc: inv['description'], oh: inv['on hand'], count: inv['physical count']}; break; }
+    if (inv['item'] && inv['physical count']) {
+      hdr = row.r;
+      const name = ['description', 'display name', 'displayname', 'name', 'item name', 'item description', 'sales description', 'purchase description'].map(h => inv[h]).find(Boolean);
+      cols = {item: inv['item'], desc: name || nextCol(inv['item'], [inv['on hand'], inv['physical count']]), oh: inv['on hand'], count: inv['physical count']};
+      break;
+    }
   }
   if (!hdr) throw new Error('Could not find the "Item … Physical Count" header row');
   const items = {}, order = []; let dup = 0;
@@ -290,6 +302,7 @@ function onDecode(text) {
   if ($('#dlg').open) { if (text === lastCode) lastSeen = now; return; } // ignore while the qty box is open
   if (text === lastCode && now - lastSeen < 900) { lastSeen = now; return; } // same box still in view
   lastCode = text; lastSeen = now;
+  if (isJoin(text)) return joinFromScan(text);
   scan(text);
 }
 const CAMH = {S: '26vh', M: '36vh', L: '56vh'};
@@ -861,7 +874,30 @@ function renderSync() {
 }
 $('#syncPill').onclick = () => { if (syncErr) ask(`<b>Sync error</b><p class="mute">${esc(syncErr)}</p>${/PGRST20[45]|42P01|42703|item_info|racks|'x'/.test(syncErr) ? '<p><b>The database needs updating for this app version:</b> run supabase.sql again in Supabase → SQL Editor.</p>' : ''}<p class="mute">Your scans are safe on this device and will be sent when sync works again.</p>`, {ok: '', cancel: 'Close'}); else syncNow(); };
 
-const setupCode = () => btoa(unescape(encodeURIComponent(JSON.stringify({u: S.sync.url, k: S.sync.key, c: S.sync.count}))));
+// join code "<project>.<key>.<count>" for a normal Supabase project and publishable key; otherwise the old long code
+function setupCode() {
+  const m = /^https:\/\/([a-z0-9]+)\.supabase\.co\/*$/.exec(S.sync.url), k = S.sync.key;
+  if (m && /^sb_publishable_[A-Za-z0-9_-]+$/.test(k)) return `${m[1]}.${k.slice(15)}.${S.sync.count}`;
+  return btoa(unescape(encodeURIComponent(JSON.stringify({u: S.sync.url, k: S.sync.key, c: S.sync.count}))));
+}
+const SHORT_CODE = /^([a-z0-9]{8,})\.([A-Za-z0-9_-]{10,})\.(.+)$/s;
+const isJoin = t => /[?&]setup=/.test(t) || SHORT_CODE.test(String(t).trim());
+// accepts a short code, an old long code, or a whole invite link
+function parseCode(code) {
+  code = String(code || '').trim();
+  const lm = /[?&]setup=([^&#\s]+)/.exec(code); if (lm) code = decodeURIComponent(lm[1]);
+  const m = SHORT_CODE.exec(code);
+  if (m) return {u: `https://${m[1]}.supabase.co`, k: 'sb_publishable_' + m[2], c: m[3]};
+  const o = JSON.parse(decodeURIComponent(escape(atob(code))));
+  if (!o.u || !o.k || !o.c) throw new Error('incomplete');
+  return o;
+}
+function qrSvg(text) { const q = qrcode(0, 'M'); q.stringToBytes = qrcode.stringToBytesFuncs['UTF-8']; q.addData(text, 'Byte'); q.make(); return q.createSvgTag({cellSize: 4, margin: 8, scalable: true}); }
+async function joinFromScan(text) {
+  let o; try { o = parseCode(text); } catch (e) { return toast('Not a valid join code'); }
+  if (SY() && o.c === S.sync.count && o.u === S.sync.url) return toast(`Already on count "${o.c}"`);
+  if (await ask(`<b>Join count "${esc(o.c)}"?</b><p class="mute">This phone's scans will sync with everyone on that count.</p>`, {ok: 'Join'})) { applySync(o.u, o.k, o.c); toast(`Joined count "${o.c}"`); }
+}
 function applySync(u, k, c) {
   u = (u || '').trim(); k = (k || '').trim(); c = (c || '').trim();
   if (c !== S.sync.count) {
@@ -872,7 +908,7 @@ function applySync(u, k, c) {
   save(); renderAll(); syncNow();
 }
 function applyCode(code) {
-  try { const o = JSON.parse(decodeURIComponent(escape(atob(code.trim())))); applySync(o.u, o.k, o.c); toast(`Joined count "${o.c}"`); return true; }
+  try { const o = parseCode(code); applySync(o.u, o.k, o.c); toast(`Joined count "${o.c}"`); return true; }
   catch (e) { toast('Invalid setup code'); return false; }
 }
 $('#sySave').onclick = () => applySync($('#syUrl').value, $('#syKey').value, $('#syCount').value);
@@ -880,10 +916,21 @@ $('#syOff').onclick = () => { S.sync = {url: S.sync.url, key: S.sync.key, count:
 $('#syApply').onclick = () => { if (applyCode($('#syCode').value)) $('#syCode').value = ''; };
 $('#syCopy').onclick = async () => {
   if (!SY()) return toast('Set up sync first');
-  const link = location.origin + location.pathname + '?setup=' + enc(setupCode());
-  await ask(`<b>Setup for count "${esc(S.sync.count)}"</b><p class="mute">Send the link (or the code) to the other counters. Opening it joins this count.</p><input id="lnk" readonly value="${esc(link)}"><p class="mute" style="margin-top:8px">Code (paste under Setup if the link opens in the wrong browser):</p><input id="cde" readonly value="${esc(setupCode())}">`,
-    {ok: 'Copy link', onOpen: () => {}}) && navigator.clipboard && navigator.clipboard.writeText(link).then(() => toast('Link copied'), () => {});
+  const code = setupCode(), link = location.origin + location.pathname + '?setup=' + enc(code);
+  const copy = (t, what) => navigator.clipboard ? navigator.clipboard.writeText(t).then(() => toast(what + ' copied'), () => toast('Copy failed: select and copy by hand')) : toast('Select and copy by hand');
+  await ask(`<b>Invite to count "${esc(S.sync.count)}"</b>
+    <p class="mute">In the app: <b>Setup → Scan join code</b> and point the camera at this. A phone's normal camera opens the link instead.</p>
+    <div class="qr">${qrSvg(link)}</div>
+    <label class="fl">Code (or type it under Setup → Join)<input id="cde" readonly value="${esc(code)}"></label>
+    <div class="row" style="margin-top:10px"><button type="button" id="cpLink" class="grow">Copy link</button><button type="button" id="cpCode" class="grow">Copy code</button>${navigator.share ? '<button type="button" id="shLink" class="grow">Share…</button>' : ''}</div>`,
+    {ok: '', cancel: 'Close', focus: false, onOpen: () => {
+      $('#cpLink').onclick = () => copy(link, 'Link');
+      $('#cpCode').onclick = () => copy(code, 'Code');
+      if ($('#shLink')) $('#shLink').onclick = () => navigator.share({title: 'SB Stock Count', text: `Join count "${S.sync.count}"`, url: link}).catch(() => {});
+      $('#cde').onfocus = e => e.target.select();
+    }});
 };
+$('#syScan').onclick = () => { go('count'); if (!camOn) startCam(); toast('Point the camera at the join QR code'); };
 window.addEventListener('online', syncNow);
 window.addEventListener('offline', renderSync);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNow(); });
