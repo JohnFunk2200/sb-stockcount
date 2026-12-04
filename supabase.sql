@@ -46,3 +46,7 @@ do $$ declare t text; begin
     execute format('create policy team_update on %I for update to anon using (true) with check (true)', t);
   end loop;
 end $$;
+
+-- newer Supabase projects don't grant table access to the API roles automatically
+grant usage on schema public to anon;
+grant select, insert, update on public.counts, public.scans, public.aliases to anon;
