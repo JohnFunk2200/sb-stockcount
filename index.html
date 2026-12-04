@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111111">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>SB Stock Count</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f4f4f2,#0f0f10);--card:light-dark(#fff,#1b1b1d);--ink:light-dark(#111,#f2f2f2);--mute:light-dark(#666,#9a9a9a);--line:light-dark(#e2e2de,#2c2c30);--acc:#ff4d1a;--ok:#1f9d55;--bad:#d62828;--warn:#e0a100}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding-bottom:calc(76px + env(safe-area-inset-bottom))}
+header{position:sticky;top:0;z-index:5;background:#111;color:#fff;padding:calc(10px + env(safe-area-inset-top)) 16px 10px;display:flex;gap:10px;align-items:center}
+header h1{font-size:17px;margin:0;flex:1;letter-spacing:.01em}
+header .sync{font-size:12px;border:0;border-radius:20px;padding:6px 10px;min-height:34px;background:#2a2a2a;color:#fff}
+header .sync::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:var(--ok)}
+header .sync[data-s=wait]::before,header .sync[data-s=busy]::before{background:var(--warn)}
+header .sync[data-s=off]::before{background:#888}header .sync[data-s=err]::before{background:var(--bad)}
+header .who{font-size:13px;background:#2a2a2a;border:0;color:#fff;border-radius:20px;padding:6px 12px;min-height:34px}
+main{max-width:760px;margin:0 auto;padding:14px}
+nav{position:fixed;bottom:0;left:0;right:0;background:var(--card);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(4,1fr);padding-bottom:env(safe-area-inset-bottom);z-index:5}
+nav button{background:none;border:0;color:var(--mute);font:600 13px system-ui;padding:12px 0 14px;min-height:60px}
+nav button.on{color:var(--ink);box-shadow:inset 0 3px 0 var(--acc)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+h2{font-size:15px;margin:0 0 10px;color:var(--mute);font-weight:600}
+button,.btn{font:600 16px system-ui;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:10px 14px;min-height:44px;cursor:pointer}
+.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+.dark{background:#111;color:#fff;border-color:#111}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.grow{flex:1}
+input,select{font:16px system-ui;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);min-height:44px;width:100%}
+input:focus,button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+label.chk{display:flex;gap:10px;align-items:center;min-height:44px}
+label.chk input{width:22px;height:22px;min-height:0}
+#reader{width:100%;border-radius:12px;overflow:hidden;background:#000;display:none}
+#reader.on{display:block}
+#reader video{width:100%!important}
+.qty{display:flex;align-items:center;gap:6px}
+.qty button{width:48px;padding:0;font-size:22px}
+.qty input{width:80px;text-align:center;font-size:20px;font-weight:700}
+.last{border-left:6px solid var(--ok)}
+.last.unk{border-left-color:var(--bad)}
+.last .sku{font:700 24px ui-monospace,Menlo,Consolas,monospace;word-break:break-all}
+.last .tot{font-size:40px;font-weight:800;line-height:1}
+.mute{color:var(--mute);font-size:14px}
+.list{list-style:none;margin:0;padding:0}
+.list li{display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+.list li:last-child{border-bottom:0}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace}
+.n{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+.pill{font-size:12px;border-radius:20px;padding:2px 8px;background:var(--bg);border:1px solid var(--line);white-space:nowrap}
+.pill.bad{background:var(--bad);color:#fff;border-color:var(--bad)}
+.pill.warn{background:var(--warn);color:#000;border-color:var(--warn)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:7px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{position:sticky;top:0;background:var(--card);font-size:12px;color:var(--mute)}
+.scroll{overflow:auto;max-height:60vh}
+.neg{color:var(--bad)}.pos{color:var(--ok)}
+.hide{display:none!important}
+#toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#111;color:#fff;padding:10px 16px;border-radius:10px;font-weight:600;z-index:20;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw}
+#toast.on{opacity:1}
+dialog{border:0;border-radius:14px;padding:18px;width:min(92vw,440px);background:var(--card);color:var(--ink)}
+dialog::backdrop{background:#0008}
+.flash{animation:fl .5s}
+@keyframes fl{from{background:light-dark(#d9f7e5,#123d25)}}
+.flash.unk{animation:flb .5s}
+@keyframes flb{from{background:light-dark(#fde0e0,#4a1515)}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>SB Stock Count</h1>
+  <button class="sync hide" id="syncPill"></button>
+  <button class="who" id="whoBtn">Set name</button>
+</header>
+<main>
+
+<!-- COUNT -->
+<section id="v-count">
+  <div class="card" id="noSheet">
+    <b>No worksheet loaded.</b> <span class="mute">Scans still work, but SKUs can't be checked.</span>
+    <div style="margin-top:8px"><button onclick="go('setup')">Load NetSuite worksheet</button></div>
+  </div>
+  <div class="card">
+    <div class="row" style="margin-bottom:10px">
+      <button class="pri grow" id="camBtn">Start camera</button>
+      <button id="zoneBtn">Zone: –</button>
+    </div>
+    <div id="reader"></div>
+    <div class="row" style="margin-top:10px">
+      <input id="codeIn" class="grow mono" placeholder="Scan (USB scanner) or type SKU, Enter" autocomplete="off" autocapitalize="characters" spellcheck="false">
+    </div>
+    <div class="row" style="margin-top:10px;justify-content:space-between">
+      <div class="qty">
+        <button id="qMinus" aria-label="Less">−</button>
+        <input id="qIn" type="number" inputmode="numeric" value="1" min="1" aria-label="Quantity per scan">
+        <button id="qPlus" aria-label="More">+</button>
+      </div>
+      <label class="chk mute"><input type="checkbox" id="qLock"> keep qty</label>
+    </div>
+    <div class="mute" style="margin-top:4px">Qty is added per scan. Set it before scanning a full carton.</div>
+  </div>
+
+  <div class="card last hide" id="lastCard">
+    <div class="row" style="align-items:flex-start">
+      <div class="grow">
+        <div class="sku" id="lSku"></div>
+        <div id="lDesc" class="mute"></div>
+        <div id="lMeta" class="mute"></div>
+      </div>
+      <div style="text-align:right">
+        <div class="tot n" id="lTot"></div>
+        <div class="mute">counted here</div>
+        <div class="mute" id="lTeam"></div>
+      </div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button id="lMinus">−1</button><button id="lPlus">+1</button><button id="lSet">Set total…</button>
+      <button id="lUndo" class="grow">Undo scan</button>
+      <button id="lLink" class="pri hide">Link to SKU…</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Find item without barcode</h2>
+    <input id="findIn" placeholder="Search SKU or description">
+    <ul class="list" id="findList"></ul>
+  </div>
+
+  <div class="card">
+    <h2>Recent scans</h2>
+    <ul class="list" id="recent"></ul>
+  </div>
+</section>
+
+<!-- MY COUNTS -->
+<section id="v-list" class="hide">
+  <div class="card">
+    <div class="row"><div class="grow"><b id="myTotal">0</b> <span class="mute">units · <span id="mySkus">0</span> SKUs · <span id="myEv">0</span> scans</span></div></div>
+    <div class="row" style="margin-top:10px">
+      <button class="pri grow" id="expShare">Send my counts</button>
+      <button id="expDl">Download file</button>
+    </div>
+    <div class="mute" style="margin-top:6px">Export when you're done (or have signal) and send the file to whoever merges. Your counts stay on this device until you clear them.</div>
+  </div>
+  <div class="card">
+    <div class="row" style="margin-bottom:8px">
+      <select id="zoneFilter" class="grow"></select>
+    </div>
+    <table><thead><tr><th>SKU</th><th class="n">Qty</th><th class="n onh">On hand</th></tr></thead><tbody id="myRows"></tbody></table>
+  </div>
+  <div class="card">
+    <button id="clearMine" style="color:var(--bad)">Clear all counts on this device</button>
+  </div>
+</section>
+
+<!-- MERGE -->
+<section id="v-merge" class="hide">
+  <div class="card">
+    <h2>1 · Worksheet</h2>
+    <div id="mSheet" class="mute">Uses the worksheet loaded under Setup.</div>
+  </div>
+  <div class="card">
+    <h2>2 · Counts</h2>
+    <div class="mute" style="margin-bottom:8px">With live sync on, everything arrives automatically. Add .json files only from devices that didn't sync.</div>
+    <input type="file" id="mFiles" accept=".json,application/json" multiple>
+    <div id="mTeamRow" class="hide"><label class="chk"><input type="checkbox" id="mTeam" checked> Include live team data</label><div class="mute" id="mTeamInfo"></div></div>
+    <label class="chk"><input type="checkbox" id="mMine" checked> Include counts on this device</label>
+    <ul class="list" id="mFileList"></ul>
+  </div>
+  <div class="card">
+    <h2>3 · Review</h2>
+    <div class="row" id="mStats"></div>
+    <div class="row" style="margin:10px 0">
+      <select id="mFilter" class="grow">
+        <option value="counted">Counted items</option>
+        <option value="var">Variance only</option>
+        <option value="multi">Counted by several people/zones</option>
+        <option value="uncounted">Not counted (on hand ≠ 0)</option>
+        <option value="all">All items</option>
+      </select>
+    </div>
+    <div class="scroll"><table><thead><tr><th>SKU</th><th class="n">On hand</th><th class="n">Count</th><th class="n">Var.</th><th>By</th></tr></thead><tbody id="mRows"></tbody></table></div>
+    <div id="mUnknown"></div>
+  </div>
+  <div class="card">
+    <h2>4 · Export to NetSuite</h2>
+    <label class="chk"><input type="checkbox" id="mZero"> Set uncounted items to 0 (otherwise left blank)</label>
+    <div class="row" style="margin-top:8px">
+      <button class="pri grow" id="mXlsx">Download filled worksheet (.xlsx)</button>
+      <button id="mCsv">CSV</button>
+    </div>
+    <div class="mute" style="margin-top:6px">Only the Physical Count column is written; everything else is NetSuite's original file.</div>
+  </div>
+</section>
+
+<!-- SETUP -->
+<section id="v-setup" class="hide">
+  <div class="card">
+    <h2>NetSuite worksheet</h2>
+    <div id="sheetInfo" class="mute" style="margin-bottom:8px">None loaded.</div>
+    <input type="file" id="sheetIn" accept=".xlsx">
+    <div class="mute" style="margin-top:6px">Load the Physical Inventory Worksheet export on every device (email it to yourself). Loading a new one keeps scanned counts.</div>
+  </div>
+  <div class="card">
+    <h2>Live sync</h2>
+    <div id="syState" class="mute" style="margin-bottom:8px"></div>
+    <div class="row"><input id="syCode" class="grow" placeholder="Paste setup code"><button id="syApply">Join</button></div>
+    <details style="margin-top:10px"><summary class="mute" style="min-height:32px">Configure manually (whoever runs the count)</summary>
+      <div style="display:grid;gap:8px;margin-top:8px">
+        <input id="syUrl" placeholder="Supabase project URL (https://xxxx.supabase.co)" autocomplete="off">
+        <input id="syKey" placeholder="Supabase anon / publishable key" autocomplete="off">
+        <input id="syCount" placeholder="Count name, e.g. 2026-12 Repair room">
+        <div class="row"><button class="pri grow" id="sySave">Save &amp; sync</button><button id="syOff">Turn off</button></div>
+      </div>
+    </details>
+    <div class="row" style="margin-top:10px"><button id="syCopy" class="grow">Invite other counters…</button></div>
+    <div class="mute" style="margin-top:6px">Scans are always saved on the device first and sent whenever there's signal. Losing connection mid-count is fine.</div>
+  </div>
+  <div class="card">
+    <h2>Counting</h2>
+    <label class="chk"><input type="checkbox" id="blind"> Blind count (hide On Hand while counting)</label>
+    <label class="chk"><input type="checkbox" id="beep" checked> Beep and vibrate on scan</label>
+  </div>
+  <div class="card">
+    <h2>Barcode links</h2>
+    <div class="mute" style="margin-bottom:8px">Barcodes that aren't a SKU (e.g. EAN) get linked once and are remembered. Links travel with count files.</div>
+    <ul class="list" id="aliasList"></ul>
+  </div>
+  <div class="card mute" id="appInfo"></div>
+</section>
+
+</main>
+
+<nav>
+  <button data-v="count" class="on">Count</button>
+  <button data-v="list">My counts</button>
+  <button data-v="merge">Merge</button>
+  <button data-v="setup">Setup</button>
+</nav>
+
+<div id="toast"></div>
+<dialog id="dlg"><form method="dialog" id="dlgForm">
+  <div id="dlgBody"></div>
+  <div class="row" style="margin-top:14px;justify-content:flex-end"><button value="cancel" id="dlgCancel">Cancel</button><button value="ok" class="pri" id="dlgOk">OK</button></div>
+</form></dialog>
+
+<script src="lib/jszip.min.js"></script>
+<script src="lib/html5-qrcode.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
