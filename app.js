@@ -1,6 +1,6 @@
 /* SB Stock Count — offline counting for NetSuite Physical Inventory Worksheets */
 {
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const LS = 'sbc_state', LS_SHEET = 'sbc_sheet';
@@ -70,14 +70,29 @@ const desc = sku => (S.items && S.items[sku] ? S.items[sku].d : '');
 const onHand = sku => (S.items && S.items[sku] ? S.items[sku].oh : null);
 const fmt = n => (Math.round(n * 1000) / 1000).toLocaleString('da-DK');
 const keyOf = e => e.sku || ('?' + e.code);
-// numbers typed with comma or dot ("0,5" or "0.5")
-const num = v => { const s = String(v ?? '').replace(/\s/g, '').replace(',', '.'); if (!s) return null; const n = Number(s); return isFinite(n) ? n : null; };
+// numbers and sums typed with comma or dot: "0,5", "5+19", "8x2+1" (null if not valid)
+function evalSum(v) {
+  const s = String(v ?? '').replace(/\s/g, '').replace(/,/g, '.').replace(/[x×X*]/g, '*').replace(/[÷:]/g, '/').replace(/[−–]/g, '-');
+  if (!s) return null;
+  let i = 0;
+  const expr = () => { let a = term(); while (s[i] === '+' || s[i] === '-') { const o = s[i++], b = term(); a = o === '+' ? a + b : a - b; } return a; };
+  const term = () => { let a = fac(); while (s[i] === '*' || s[i] === '/') { const o = s[i++], b = fac(); a = o === '*' ? a * b : a / b; } return a; };
+  const fac = () => {
+    if (s[i] === '-') { i++; return -fac(); }
+    if (s[i] === '(') { i++; const a = expr(); if (s[i++] !== ')') throw 0; return a; }
+    const m = /^(\d+\.?\d*|\.\d+)/.exec(s.slice(i)); if (!m) throw 0; i += m[0].length; return parseFloat(m[0]);
+  };
+  try { const n = expr(); return i === s.length && isFinite(n) ? Math.round(n * 1e6) / 1e6 : null; } catch (e) { return null; }
+}
+const num = evalSum;
+const isSum = v => /\d\s*[-+x×X*/÷:]\s*[\d(]/.test(String(v ?? ''));
 const dv = n => (n == null || n === '' ? '' : String(n).replace('.', ','));
 const natSort = (a, b) => a.localeCompare(b, 'da', {numeric: true, sensitivity: 'base'});
 function howTxt(e) {
   const x = e.x; if (!x) return '';
   if (x.m === 'carton') return `${fmt(x.n)} × ${fmt(x.per)} per carton`;
   if (x.m === 'weight') return `${fmt(x.g)} g`;
+  if (x.e) return x.e;
   return '';
 }
 
@@ -181,18 +196,19 @@ async function askQty(code, sku) {
   const html = `<div class="mono" style="font-weight:700;font-size:20px;word-break:break-all">${esc(sku || code)}</div>
   <div class="mute">${sku ? esc(desc(sku)) + (sku !== code ? ` · scanned ${esc(code)}` : '') : '<span class="neg">Unknown barcode, not in the worksheet. You can still count it and link it to a SKU afterwards.</span>'}</div>
   <div class="seg" id="qMode" style="margin:12px 0 4px"><button type="button" data-m="loose">Loose</button><button type="button" data-m="carton">Carton</button><button type="button" data-m="weight">Weight</button></div>
-  <div data-p="loose"><label class="fl">Pieces<input id="qL" class="big" inputmode="decimal" autocomplete="off" value="1"></label></div>
-  <div data-p="carton"><div class="g2"><label class="fl">Cartons<input id="qCn" class="big" inputmode="decimal" autocomplete="off" value="1"></label><label class="fl">Pieces per carton<input id="qCp" class="big" inputmode="decimal" autocomplete="off" value="${dv(inf.per)}" placeholder="?"></label></div></div>
+  <div data-p="loose"><label class="fl">Pieces<input id="qL" class="big" inputmode="none" autocomplete="off" value="1"></label></div>
+  <div data-p="carton"><div class="g2"><label class="fl">Cartons<input id="qCn" class="big" inputmode="none" autocomplete="off" value="1"></label><label class="fl">Pieces per carton<input id="qCp" class="big" inputmode="none" autocomplete="off" value="${dv(inf.per)}" placeholder="?"></label></div></div>
   <div data-p="weight">
-    <label class="fl">Total weight on the scale (g)<input id="qWg" class="big" inputmode="decimal" autocomplete="off" placeholder="e.g. 342"></label>
-    <div class="g2"><label class="fl">One piece weighs (g)<input id="qWu" inputmode="decimal" autocomplete="off" value="${dv(inf.ug)}" placeholder="?"></label><label class="fl">Bag / box weighs (g)<input id="qWt" inputmode="decimal" autocomplete="off" value="${dv(inf.tare ?? 0)}"></label></div>
-    <details style="margin-top:8px"${inf.ug ? '' : ' open'}><summary class="mute">Don't know the piece weight? Weigh a sample</summary><div class="g2"><label class="fl">Pieces in sample<input id="qSn" inputmode="decimal" autocomplete="off" value="10"></label><label class="fl">Sample weighs (g)<input id="qSg" inputmode="decimal" autocomplete="off"></label></div></details>
+    <label class="fl">Total weight on the scale (g)<input id="qWg" class="big" inputmode="none" autocomplete="off" placeholder="e.g. 342"></label>
+    <div class="g2"><label class="fl">One piece weighs (g)<input id="qWu" inputmode="none" autocomplete="off" value="${dv(inf.ug)}" placeholder="?"></label><label class="fl">Bag / box weighs (g)<input id="qWt" inputmode="none" autocomplete="off" value="${dv(inf.tare ?? 0)}"></label></div>
+    <details style="margin-top:8px"${inf.ug ? '' : ' open'}><summary class="mute">Don't know the piece weight? Weigh a sample</summary><div class="g2"><label class="fl">Pieces in sample<input id="qSn" inputmode="none" autocomplete="off" value="10"></label><label class="fl">Sample weighs (g)<input id="qSg" inputmode="none" autocomplete="off"></label></div></details>
   </div>
+  <div class="kp" id="qKp">${['7','8','9','⌫','4','5','6','+','1','2','3','−',',','0','×','C'].map(k => `<button type="button" data-k="${k}"${'⌫+−×C'.includes(k) ? ' class="op"' : ''}>${k}</button>`).join('')}</div>
   <div class="qres"><span class="mute">Adds</span> <b id="qRes">–</b> <span class="mute">pcs${S.zone ? ' · rack ' + esc(S.zone) : ''}</span></div>
   <div id="qNote" class="mute"></div>`;
   const val = id => num($('#' + id).value);
   const calc = () => {
-    if (m === 'loose') { const q = val('qL'); return q ? {q, x: {m}} : {err: 'Enter how many pieces.'}; }
+    if (m === 'loose') { const t = $('#qL').value, q = val('qL'); return q ? {q, x: isSum(t) ? {m, e: t.trim()} : {m}} : {err: t.trim() ? 'That sum doesn\'t add up. Check it.' : 'Enter how many pieces.'}; }
     if (m === 'carton') {
       const n = val('qCn'), per = val('qCp');
       if (!n) return {err: 'Enter the number of cartons.'};
@@ -213,6 +229,7 @@ async function askQty(code, sku) {
     document.querySelectorAll('#dlgBody [data-p]').forEach(p => p.classList.toggle('hide', p.dataset.p !== m));
     const c = calc(), notes = [];
     $('#qRes').textContent = c.err ? '–' : fmt(c.q);
+    if (!c.err && m === 'loose' && c.x.e) notes.push(`${c.x.e} = ${fmt(c.q)}`);
     if (c.err) notes.push(c.err);
     else if (m === 'carton' && c.x.per !== inf.per) notes.push(inf.per ? `Changes the remembered ${fmt(inf.per)} per carton to ${fmt(c.x.per)}.` : `${fmt(c.x.per)} per carton will be remembered.`);
     else if (m === 'weight') {
@@ -222,13 +239,26 @@ async function askQty(code, sku) {
     }
     $('#qNote').textContent = notes.join(' '); $('#qNote').classList.remove('neg');
   };
-  const focusPanel = () => { const f = $(`#dlgBody [data-p="${m}"] input`); if (f) { f.focus(); f.select(); } };
+  let tgt = null; // field the keypad types into: the last one tapped
+  const focusPanel = () => { const f = $(`#dlgBody [data-p="${m}"] input`); if (f) { tgt = f; f.focus(); f.select(); } };
+  const key = k => {
+    const f = tgt; if (!f) return;
+    const a = f.selectionStart ?? f.value.length, b = f.selectionEnd ?? a, ins = {'−': '-', '×': 'x'}[k] || k;
+    if (k === 'C') f.value = '';
+    else if (k === '⌫') { if (a !== b) f.value = f.value.slice(0, a) + f.value.slice(b); else if (a > 0) { f.value = f.value.slice(0, a - 1) + f.value.slice(a); f.setSelectionRange(a - 1, a - 1); } }
+    else { f.value = f.value.slice(0, a) + ins + f.value.slice(b); f.setSelectionRange(a + ins.length, a + ins.length); }
+    upd();
+  };
   const d = await ask(html, {ok: 'Add', focus: false,
     validate: () => { out = calc(); if (out.err) { $('#qNote').textContent = out.err; $('#qNote').classList.add('neg'); return false; } return true; },
     onOpen: () => {
       upd(); focusPanel();
       $('#qMode').onclick = e => { const b = e.target.closest('[data-m]'); if (b) { m = b.dataset.m; upd(); focusPanel(); } };
       $('#dlgBody').oninput = upd;
+      $('#dlgBody').addEventListener('focusin', e => { if (e.target.tagName === 'INPUT') tgt = e.target; });
+      const kp = $('#qKp');
+      kp.onpointerdown = e => { if (e.target.closest('[data-k]')) e.preventDefault(); }; // keep the field focused
+      kp.onclick = e => { const b = e.target.closest('[data-k]'); if (b) key(b.dataset.k); };
     }});
   if (!d) return null;
   out = calc(); if (out.err) return null;
@@ -273,12 +303,33 @@ async function applyCam() {
     const adv = [];
     if ((camCaps.focusMode || []).includes('continuous')) adv.push({focusMode: 'continuous'});
     if (camCaps.zoom && camCaps.zoom.max > 1) adv.push({zoom: Math.max(camCaps.zoom.min || 1, Math.min(camCaps.zoom.max, S.zoom || 1))});
-    if (camCaps.torch) adv.push({torch: torchOn});
     if (adv.length) await qr.applyVideoConstraints({advanced: adv});
   } catch (e) {}
+  // the light: many phones only switch it on when it's asked for on its own, and some ignore it silently,
+  // so check what the camera reports instead of trusting the request
+  const t = camTrack();
+  if (camCaps.torch && t) {
+    const lit = () => { try { return t.getSettings().torch; } catch (e) { return undefined; } };
+    try { await t.applyConstraints({advanced: [{torch: torchOn}]}); } catch (e) {}
+    if (lit() !== torchOn) { try { await t.applyConstraints({torch: torchOn}); } catch (e) {} }
+    if (torchOn && lit() === false) { torchOn = false; toast('This camera refused the light. Try another lens under Setup → Camera.'); }
+  }
+  renderCamInfo();
   $('#torchBtn').classList.toggle('hide', !camCaps.torch);
   $('#torchBtn').classList.toggle('on', torchOn);
   $('#torchBtn').textContent = torchOn ? 'Light on' : 'Light';
+}
+const camTrack = () => { const v = $('#reader video'); return v && v.srcObject && v.srcObject.getVideoTracks()[0]; };
+function renderCamInfo() {
+  const t = camTrack(), lbl = t ? t.label : '', yes = b => (b ? 'yes' : 'no');
+  $('#camInfo').textContent = camOn ? `Using: ${lbl || 'camera'} · zoom ${yes(camCaps.zoom && camCaps.zoom.max > 1)} · light ${yes(camCaps.torch)} · autofocus ${yes((camCaps.focusMode || []).includes('continuous'))}` : 'Start the camera on the Count screen to see what this phone supports.';
+}
+async function listCams() {
+  try {
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+    $('#camSel').innerHTML = `<option value="">Automatic (back camera)</option>` + cams.map((c, i) => `<option value="${esc(c.deviceId)}">${esc(c.label || 'Camera ' + (i + 1))}</option>`).join('');
+    $('#camSel').value = cams.some(c => c.deviceId === S.camId) ? S.camId : '';
+  } catch (e) {}
 }
 async function startCam() {
   try {
@@ -286,11 +337,13 @@ async function startCam() {
     qr = qr || new Html5Qrcode('reader', {verbose: false, experimentalFeatures: {useBarCodeDetectorIfSupported: true},
       formatsToSupport: [F.CODE_128, F.CODE_39, F.CODE_93, F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.ITF, F.CODABAR, F.QR_CODE, F.DATA_MATRIX]});
     $('#camWrap').classList.remove('hide');
-    await qr.start({facingMode: 'environment'}, {fps: 12,
-      videoConstraints: {facingMode: 'environment', width: {ideal: 1920}, height: {ideal: 1080}},
+    const start = cam => qr.start({facingMode: 'environment'}, {fps: 12,
+      videoConstraints: {...cam, width: {ideal: 1920}, height: {ideal: 1080}},
       qrbox: (w, h) => ({width: Math.floor(w * 0.88), height: Math.max(60, Math.floor(Math.min(h * 0.5, 180)))})}, onDecode, () => {});
+    if (S.camId) { try { await start({deviceId: {exact: S.camId}}); } catch (e) { S.camId = ''; save(); await start({facingMode: 'environment'}); } } // chosen lens gone? use the default
+    else await start({facingMode: 'environment'});
     camOn = true; torchOn = false; $('#camBtn').textContent = 'Stop camera'; $('#camBtn').classList.replace('pri', 'dark');
-    await applyCam();
+    await applyCam(); listCams();
   } catch (e) {
     $('#camWrap').classList.add('hide');
     ask(`<b>Camera not available</b><p class="mute">${esc(e && e.message || e)}</p><p class="mute">Allow camera access for this site in the browser settings. The page must be opened over https.</p>`, {ok: '', cancel: 'Close'});
@@ -396,6 +449,7 @@ function renderHeader() {
   $('#whoBtn').textContent = S.name || 'Set name';
   $('#zoneBtn').textContent = 'Rack: ' + (S.zone || '–');
   $('#noSheet').classList.toggle('hide', !!S.items);
+  $('#noSheetTxt').textContent = SY() ? `Waiting for the item list from count "${S.sync.count}". It arrives by itself once the PC running the count has loaded the worksheet and shows Synced.` : 'Scans still work, but SKUs can\'t be checked.';
 }
 
 /* ---------- racks ---------- */
@@ -731,6 +785,24 @@ async function syncNow() {
   syncing = true; renderSync();
   const c = S.sync.count;
   try {
+    // 0. share the worksheet's item list first, so phones get it even if a later step fails
+    if (S.itemsPend && S.items && S.meta && S.meta.sheetPath) {
+      await api('counts?on_conflict=id', {method: 'POST', headers: UPSERT, body: JSON.stringify([{id: c, title: S.meta.title, file: S.meta.file, items: {order: S.order, items: S.items}}])});
+      S.itemsPend = 0; S.itemsSharedAt = Date.now(); save();
+    }
+    // 0b. pull the item list if this device has no worksheet file of its own
+    if (!(S.meta && S.meta.sheetPath)) {
+      const head = await api(`counts?id=eq.${enc(c)}&select=updated_at`);
+      if (head && head[0] && head[0].updated_at !== S.itemsRemoteAt) {
+        const [cr] = await api(`counts?id=eq.${enc(c)}&select=title,file,items,updated_at`);
+        if (cr && cr.items && cr.items.order) {
+          S.items = cr.items.items; S.order = cr.items.order; S.itemsRemoteAt = cr.updated_at;
+          S.meta = {title: cr.title, file: cr.file, count: S.order.length, remote: 1};
+          buildCi(); for (const e of S.log) { const s = resolve(e.code); if (s !== e.sku) { e.sku = s; e.synced = 0; } }
+          toast(`Item list synced (${S.order.length} items)`);
+        }
+      }
+    }
     // 1. push my unsynced scans (only those belonging to the current count)
     const pend = S.log.filter(e => !e.synced && (e.c || c) === c);
     for (let i = 0; i < pend.length; i += 500) {
@@ -739,13 +811,9 @@ async function syncNow() {
       batch.forEach((e, k) => { if (JSON.stringify(toRow(e, c)) === sent[k]) { e.synced = 1; e.c = c; } }); // changed mid-push? push again next time
       save();
     }
-    // 2. push barcode links and the item list
+    // 2. push barcode links
     const ap = Object.keys(S.aliasPend).filter(k => S.aliases[k]);
     if (ap.length) { await api('aliases?on_conflict=count_id,code', {method: 'POST', headers: UPSERT, body: JSON.stringify(ap.map(code => ({count_id: c, code, sku: S.aliases[code]})))}); S.aliasPend = {}; }
-    if (S.itemsPend && S.items && S.meta && S.meta.sheetPath) {
-      await api('counts?on_conflict=id', {method: 'POST', headers: UPSERT, body: JSON.stringify([{id: c, title: S.meta.title, file: S.meta.file, items: {order: S.order, items: S.items}}])});
-      S.itemsPend = 0;
-    }
     // 2b. remembered item data (shared by all counts) and racks of this count
     const ip = Object.keys(S.infoPend);
     if (ip.length) {
@@ -765,19 +833,6 @@ async function syncNow() {
       if (!S.infoAt || r.updated_at > S.infoAt) S.infoAt = r.updated_at;
     }
     for (const r of await api(`racks?count_id=eq.${enc(c)}&select=rack,who,status`) || []) if (!S.racksPend[r.rack]) S.racks[r.rack] = {who: r.who || '', status: r.status || ''};
-    // 3. pull the item list if this device has no worksheet file of its own
-    if (!(S.meta && S.meta.sheetPath)) {
-      const head = await api(`counts?id=eq.${enc(c)}&select=updated_at`);
-      if (head && head[0] && head[0].updated_at !== S.itemsRemoteAt) {
-        const [cr] = await api(`counts?id=eq.${enc(c)}&select=title,file,items,updated_at`);
-        if (cr && cr.items && cr.items.order) {
-          S.items = cr.items.items; S.order = cr.items.order; S.itemsRemoteAt = cr.updated_at;
-          S.meta = {title: cr.title, file: cr.file, count: S.order.length, remote: 1};
-          buildCi(); for (const e of S.log) { const s = resolve(e.code); if (s !== e.sku) { e.sku = s; e.synced = 0; } }
-          toast(`Item list synced (${S.order.length} items)`);
-        }
-      }
-    }
     // 4. pull links and everyone's scans (incremental, with overlap)
     const al = await api(`aliases?count_id=eq.${enc(c)}&select=code,sku`) || [];
     for (const a of al) if (!S.aliases[a.code]) { S.aliases[a.code] = a.sku; for (const e of S.log) if (e.code === a.code && e.sku !== a.sku) { e.sku = a.sku; e.synced = 0; } }
@@ -841,6 +896,7 @@ $('#beep').onchange = e => { S.beep = e.target.checked; save(); };
 $('#camZoom').value = String(S.zoom); $('#camSize').value = S.camH;
 $('#camZoom').onchange = e => { S.zoom = +e.target.value; save(); applyCam(); };
 $('#camSize').onchange = e => { S.camH = e.target.value; save(); applyCamSize(); };
+$('#camSel').onchange = e => { S.camId = e.target.value; save(); toast('Lens changed. It is used the next time you start the camera.'); };
 function renderInfo() {
   const q = $('#infoQ').value.trim().toLowerCase();
   const ks = Object.keys(S.info).filter(k => (S.info[k].per || S.info[k].ug) && (!q || (k + ' ' + desc(k)).toLowerCase().includes(q))).sort(natSort);
@@ -856,7 +912,9 @@ $('#infoList').onclick = async e => {
   save(); renderInfo(); syncSoon();
 };
 function renderSetup() {
-  $('#sheetInfo').innerHTML = S.meta ? `<b>${esc(S.meta.file)}</b> — ${S.meta.count} items${S.meta.dup ? `, <span class="neg">${S.meta.dup} duplicate SKUs ignored</span>` : ''}<br>${esc(S.meta.title)}` : 'None loaded.';
+  const share = !SY() ? '' : S.meta && S.meta.sheetPath ? (S.itemsPend ? `<br><span class="neg">Not shared with the team yet: waiting for sync${syncErr ? ' (sync error, tap the status at the top)' : ''}.</span>` : `<br><span class="pos">Shared with everyone on count "${esc(S.sync.count)}".</span>`) : S.meta ? `<br><span class="pos">Received from count "${esc(S.sync.count)}".</span>` : '';
+  $('#sheetInfo').innerHTML = (S.meta ? `<b>${esc(S.meta.file)}</b> — ${S.meta.count} items${S.meta.dup ? `, <span class="neg">${S.meta.dup} duplicate SKUs ignored</span>` : ''}<br>${esc(S.meta.title)}` : SY() ? `Not received yet. It arrives automatically once the PC running count "${esc(S.sync.count)}" has loaded it and shows Synced.${syncErr ? ' <span class="neg">Sync error on this device: tap the status at the top.</span>' : ''}` : 'None loaded.') + share;
+  renderCamInfo(); listCams();
   const a = Object.entries(S.aliases);
   renderInfo();
   $('#aliasList').innerHTML = a.length ? a.map(([c, s]) => `<li><span class="mono grow">${esc(c)} → ${esc(s)}</span><button data-rma="${esc(c)}">Remove</button></li>`).join('') : '<li class="mute">None</li>';

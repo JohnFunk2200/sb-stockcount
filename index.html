@@ -58,6 +58,9 @@ details summary{cursor:pointer;min-height:32px}
 .rk{text-align:left;border:0;background:none;padding:0;min-height:0;font-weight:400}
 .pill.st-done{background:var(--ok);color:#fff;border-color:var(--ok)}.pill.st-counting{background:var(--warn);color:#000;border-color:var(--warn)}
 tr[data-s]{cursor:pointer}
+.kp{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:12px}
+.kp button{min-height:50px;font-size:22px;padding:0;background:var(--bg)}
+.kp button.op{font-size:20px;color:var(--acc)}
 .last{border-left:6px solid var(--ok)}
 .last.unk{border-left-color:var(--bad)}
 .last .sku{font:700 24px ui-monospace,Menlo,Consolas,monospace;word-break:break-all}
@@ -99,7 +102,7 @@ dialog::backdrop{background:#0008}
 <!-- COUNT -->
 <section id="v-count">
   <div class="card" id="noSheet">
-    <b>No worksheet loaded.</b> <span class="mute">Scans still work, but SKUs can't be checked.</span>
+    <b>No worksheet loaded.</b> <span class="mute" id="noSheetTxt">Scans still work, but SKUs can't be checked.</span>
     <div style="margin-top:8px"><button onclick="go('setup')">Load NetSuite worksheet</button></div>
   </div>
   <div class="card">
@@ -263,7 +266,9 @@ dialog::backdrop{background:#0008}
       <label class="fl">Zoom<select id="camZoom"><option value="1">Off (1×)</option><option value="1.5">1.5×</option><option value="2">2×</option><option value="3">3×</option></select></label>
       <label class="fl">Camera window<select id="camSize"><option value="S">Small</option><option value="M">Medium</option><option value="L">Large</option></select></label>
     </div>
-    <div class="mute" style="margin-top:6px">Zoom lets you hold the phone further back, where it can focus. A Light button appears on the camera when the phone supports it. Some phones, iPhones especially, don't let websites zoom or use the light.</div>
+    <label class="fl">Lens<select id="camSel"><option value="">Automatic (back camera)</option></select></label>
+    <div class="mute" id="camInfo" style="margin-top:6px"></div>
+    <div class="mute" style="margin-top:6px">If the light or focus doesn't work, try another back lens here. Phones with several cameras sometimes pick one without a light. Zoom lets you hold the phone further back, where it can focus. A Light button appears on the camera when the phone supports it. Some phones, iPhones especially, don't let websites zoom or use the light.</div>
   </div>
   <div class="card">
     <h2>Pieces per carton &amp; piece weights</h2>
