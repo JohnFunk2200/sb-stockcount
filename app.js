@@ -1,6 +1,6 @@
 /* SB Stock Count — offline counting for NetSuite Physical Inventory Worksheets */
 {
-const VERSION = '1.1.2';
+const VERSION = '1.1.3';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const LS = 'sbc_state', LS_SHEET = 'sbc_sheet';
@@ -623,5 +623,12 @@ renderAll();
 }
 if (!S.name) setTimeout(setName, 300);
 syncNow();
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  // when a new version takes over, reload once so the page runs the new code; check for updates whenever the app is reopened
+  const hadSW = !!navigator.serviceWorker.controller; let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadSW && !reloaded) { reloaded = true; location.reload(); } });
+  navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(reg => {
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+  }).catch(() => {});
+}
 }
