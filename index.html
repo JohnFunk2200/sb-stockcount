@@ -102,13 +102,16 @@ dialog::backdrop{background:#0008}
 
 <!-- COUNT -->
 <section id="v-count">
+  <div class="card hide" id="endedCard" style="border-left:6px solid var(--bad)">
+    <b id="endedTxt"></b>
+    <div class="row" style="margin-top:8px"><button class="grow" id="endedLeave">Leave count</button><button class="grow" onclick="go('setup')">Start or join another</button></div>
+  </div>
   <div class="card hide" id="noCount">
     <b>Not in a count yet.</b> <span class="mute">Start one (whoever runs the count), or join one with the code you were sent.</span>
     <div class="row" style="margin-top:8px"><button class="pri grow" id="ncStart">Start a new count</button><button class="grow" id="ncJoin">Join a count</button></div>
   </div>
   <div class="card" id="noSheet">
-    <b>No worksheet loaded.</b> <span class="mute" id="noSheetTxt">Scans still work, but SKUs can't be checked.</span>
-    <div style="margin-top:8px"><button onclick="go('setup')">Load NetSuite worksheet</button></div>
+    <b>No worksheet yet.</b> <span class="mute" id="noSheetTxt"></span>
   </div>
   <div class="card">
     <div class="row" style="margin-bottom:10px">
@@ -201,7 +204,8 @@ dialog::backdrop{background:#0008}
 <section id="v-merge" class="hide">
   <div class="card">
     <h2>1 · Worksheet</h2>
-    <div id="mSheet" class="mute">Uses the worksheet loaded under Setup.</div>
+    <div id="mSheet" class="mute"></div>
+    <input type="file" id="mSheetIn" accept=".xlsx" class="hide" style="margin-top:8px">
   </div>
   <div class="card">
     <h2>2 · Counts</h2>
@@ -240,15 +244,11 @@ dialog::backdrop{background:#0008}
 <!-- SETUP -->
 <section id="v-setup" class="hide">
   <div class="card">
-    <h2>NetSuite worksheet</h2>
-    <div id="sheetInfo" class="mute" style="margin-bottom:8px">None loaded.</div>
-    <input type="file" id="sheetIn" accept=".xlsx">
-    <div class="mute" style="margin-top:6px">Load the Physical Inventory Worksheet export on every device (email it to yourself). Loading a new one keeps scanned counts.</div>
-  </div>
-  <div class="card">
     <h2>Count</h2>
-    <div id="syState" style="margin-bottom:10px"></div>
+    <div id="syState"></div>
+    <div id="sheetInfo" class="mute" style="margin:4px 0 10px"></div>
     <div class="row"><button class="pri grow" id="startCount">Start a new count…</button><button id="syCopy" class="grow">Invite counters…</button></div>
+    <div class="row" style="margin-top:8px"><button class="grow hide" id="endCount" style="color:var(--bad)">End count…</button><button class="grow hide" id="reopenCount">Reopen count</button><button class="grow hide" id="leaveCount">Leave count</button></div>
     <h2 style="margin-top:16px">Join a count</h2>
     <button id="syScan" style="width:100%">Scan join code</button>
     <div class="row" style="margin-top:8px"><input id="syCode" class="grow" placeholder="…or type/paste the code" autocomplete="off" autocapitalize="off" spellcheck="false"><button id="syApply">Join</button></div>
@@ -257,7 +257,7 @@ dialog::backdrop{background:#0008}
         <input id="syUrl" placeholder="Supabase project URL (https://xxxx.supabase.co)" autocomplete="off">
         <input id="syKey" placeholder="Supabase publishable key" autocomplete="off">
         <input id="syCount" placeholder="Count name">
-        <div class="row"><button class="grow" id="sySave">Save &amp; sync</button><button id="syOff">Leave count</button></div>
+        <div class="row"><button class="grow" id="sySave">Save &amp; sync</button></div>
       </div>
     </details>
     <div class="mute" style="margin-top:8px">Scans are always saved on the device first and sent whenever there's signal. Losing connection mid-count is fine.</div>

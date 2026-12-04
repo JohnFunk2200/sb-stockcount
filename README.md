@@ -26,7 +26,9 @@ Netlify Drop (drag the folder onto app.netlify.com/drop) also works.
 
 How it works: every scan is saved on the phone first. Every 15 s, after each scan, and when the connection returns, the app pushes unsynced scans and pulls everyone else's. Each scan has a unique id, so a retry after a dropped connection can never double count. Undo is a soft delete, so it syncs too. The header shows `Synced`, `N waiting` or `Offline · N waiting`.
 
-For a new count, just use a new count name. Old counts stay in the database.
+**Ending a count:** Setup → **End count…**. Every phone stops accepting scans for that count once it has signal. Nothing is deleted: review and download the filled worksheet under Merge as usual, and **Reopen count** if it was ended by mistake. Counters can then **Leave count**. For the next stock count, use **Start a new count** with a new name. Old counts stay in the database.
+
+The worksheet is chosen only when starting a count, and it belongs to that count. A PC that didn't start the count can load the original .xlsx under Merge to download the filled worksheet.
 
 Security: anyone with the app's key can read and add counts (not delete). That's fine for stock numbers, but don't put the key anywhere public.
 

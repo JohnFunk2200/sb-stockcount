@@ -1,6 +1,6 @@
 /* SB Stock Count — offline counting for NetSuite Physical Inventory Worksheets */
 {
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const LS = 'sbc_state', LS_SHEET = 'sbc_sheet';
@@ -13,6 +13,8 @@ let S = {items:null, order:[], meta:null, aliases:{}, log:[], name:'', zone:'', 
   presets:[], ov:{q:'', st:'missing', rack:'*', stock:true}, zoom:2, camH:'M'};
 try { Object.assign(S, JSON.parse(localStorage.getItem(LS) || '{}')); } catch (e) {}
 if (!S.dev) S.dev = Math.random().toString(36).slice(2, 8);
+if (S.meta && S.meta.sheetPath && S.meta.forCount === undefined) S.meta.forCount = S.sync.count || ''; // from before 1.5
+const ownSheet = c => !!(S.meta && S.meta.sheetPath && S.meta.forCount === c); // this device has the original file for count c
 const save = () => { try { localStorage.setItem(LS, JSON.stringify(S)); } catch (e) { toast('Storage full or blocked!'); } };
 save();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
@@ -176,26 +178,30 @@ async function readXlsx(buf) {
 function b64(buf) { let s = ''; const u = new Uint8Array(buf); for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
 function unb64(s) { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
 
-async function loadSheet(f) {
+async function loadSheet(f, {publish = true, forCount = S.sync.count || ''} = {}) {
   try {
     const buf = await f.arrayBuffer();
     const p = await readXlsx(buf);
-    S.items = p.items; S.order = p.order; S.meta = {...p.meta, file: f.name, loaded: Date.now()};
+    S.items = p.items; S.order = p.order; S.meta = {...p.meta, file: f.name, loaded: Date.now(), forCount};
     buildCi();
     for (const e of S.log) { const s = resolve(e.code); if (s !== e.sku) { e.sku = s; e.synced = 0; } }
     try { localStorage.setItem(LS_SHEET, b64(buf)); } catch (e) { toast('Could not store worksheet copy'); }
-    S.itemsPend = 1; // publish item list to the team count
+    S.itemsPend = publish ? 1 : 0; // publish the item list to the team count
     save(); renderAll(); syncSoon();
     toast(`Loaded ${p.order.length} items`);
     return true;
   } catch (e) { await ask(`<b>Couldn't read that file</b><p class="mute">${esc(e.message)}</p>`, {ok: '', cancel: 'Close'}); return false; }
 }
-$('#sheetIn').addEventListener('change', async ev => { const f = ev.target.files[0]; if (f) await loadSheet(f); ev.target.value = ''; });
+// Merge on a PC that didn't start the count: load the original file to download the filled worksheet (not re-published)
+$('#mSheetIn').addEventListener('change', async ev => { const f = ev.target.files[0]; if (f) await loadSheet(f, {publish: false}); ev.target.value = ''; });
 
 /* ---------- counting ---------- */
 let last = null; // last event
+const ended = () => SY() && !!S.closed;
+const endedMsg = () => toast(`Count "${S.sync.count}" has ended. Scans are not added.`);
 function addEvent(code, q, extra = {}) {
   code = String(code).trim(); if (!code) return;
+  if (ended()) return endedMsg();
   const sku = resolve(code);
   const e = {id: S.dev + '-' + (++S.seq), c: S.sync.count || '', code, sku, q, who: S.name || '?', zone: S.zone || '', t: Date.now(), ...extra};
   S.log.push(e); save();
@@ -288,6 +294,7 @@ async function askQty(code, sku) {
 let qtyOpen = false;
 async function countIt(code, extra = {}) {
   code = String(code).trim(); if (!code || qtyOpen || $('#dlg').open) return;
+  if (ended()) return endedMsg();
   qtyOpen = true; let r;
   try { r = await askQty(code, resolve(code)); } finally { qtyOpen = false; }
   if (r) { addEvent(code, r.q, {...extra, x: r.x}); if (view !== 'count') { renderAll(); toast(`+${fmt(r.q)} ${resolve(code) || code}`); } }
@@ -409,6 +416,7 @@ $('#lSet').onclick = async () => {
 };
 $('#lUndo').onclick = () => {
   if (!last) return;
+  if (ended()) return endedMsg();
   const e = S.log.find(x => x.id === last.id); if (e) { e.del = 1; e.synced = 0; } // soft delete so it syncs
   save(); const lv = liveLog(); last = lv[lv.length - 1] || null; renderLast(); renderRecent(); syncSoon(); toast('Scan removed');
 };
@@ -465,8 +473,10 @@ $('#zoneBtn').onclick = setZone;
 function renderHeader() {
   $('#whoBtn').textContent = S.name || 'Set name';
   $('#zoneBtn').textContent = 'Rack: ' + (S.zone || '–');
-  $('#noSheet').classList.toggle('hide', !!S.items);
   $('#noCount').classList.toggle('hide', SY());
+  $('#endedCard').classList.toggle('hide', !ended());
+  if (ended()) $('#endedTxt').textContent = `Count "${S.sync.count}" has ended${S.closed.by ? ' (by ' + S.closed.by + ')' : ''}. Scans are not added any more.`;
+  $('#noSheet').classList.toggle('hide', !!S.items || !SY() || ended());
   $('#noSheetTxt').textContent = SY() ? `Waiting for the item list from count "${S.sync.count}". It arrives by itself once the PC running the count has loaded the worksheet and shows Synced.` : 'Scans still work, but SKUs can\'t be checked.';
 }
 
@@ -695,7 +705,8 @@ function computeMerge() {
   return {tot, by, unknown, n: evs.size};
 }
 function renderMerge() {
-  $('#mSheet').innerHTML = S.meta ? `<b>${esc(S.meta.file)}</b> · ${S.meta.count} items<br>${esc(S.meta.title)}` + (S.meta.sheetPath ? '' : '<br><span class="neg">Item list came from sync. Load the .xlsx under Setup on this PC to download the filled worksheet.</span>') : '<span class="neg">No worksheet loaded — load it under Setup.</span>';
+  $('#mSheet').innerHTML = S.meta ? `<b>${esc(S.meta.file)}</b> · ${S.meta.count} items<br>${esc(S.meta.title)}` + (S.meta.sheetPath ? '' : '<br><span class="neg">This PC got the item list through sync. To download the filled worksheet, load the original NetSuite .xlsx here:</span>') : '<span class="neg">No worksheet. It is chosen when the count is started. To download a filled worksheet on this PC, load the original NetSuite .xlsx here:</span>';
+  $('#mSheetIn').classList.toggle('hide', !!(S.meta && S.meta.sheetPath));
   $('#mTeamRow').classList.toggle('hide', !SY());
   $('#mTeamInfo').textContent = SY() ? `${Object.keys(S.remote).length} scans from count "${S.sync.count}"` + (lastOk ? ` · updated ${new Date(lastOk).toLocaleTimeString('da-DK', {hour: '2-digit', minute: '2-digit', second: '2-digit'})}` : '') : '';
   $('#mFileList').innerHTML = mFiles.map((f, i) => `<li><div class="grow"><b>${esc(f.data.who || '?')}</b> <span class="mute">${esc(f.name)} · ${f.data.log.length} scans</span></div><button data-rm="${i}">Remove</button></li>`).join('');
@@ -803,13 +814,19 @@ async function syncNow() {
   syncing = true; renderSync();
   const c = S.sync.count;
   try {
+    // -1. has the count been ended (or reopened)?
+    try {
+      const [cr] = await api(`counts?id=eq.${enc(c)}&select=closed_at,closed_by`) || [];
+      const was = !!S.closed; S.closed = cr && cr.closed_at ? {at: cr.closed_at, by: cr.closed_by || ''} : null;
+      if (!was && S.closed) { if (camOn) stopCam(); toast(`Count "${c}" was ended${S.closed.by ? ' by ' + S.closed.by : ''}`); }
+    } catch (e) {}
     // 0. share the worksheet's item list first, so phones get it even if a later step fails
-    if (S.itemsPend && S.items && S.meta && S.meta.sheetPath) {
+    if (S.itemsPend && S.items && ownSheet(c)) {
       await api('counts?on_conflict=id', {method: 'POST', headers: UPSERT, body: JSON.stringify([{id: c, title: S.meta.title, file: S.meta.file, items: {order: S.order, items: S.items}}])});
       S.itemsPend = 0; S.itemsSharedAt = Date.now(); save();
     }
     // 0b. pull the item list if this device has no worksheet file of its own
-    if (!(S.meta && S.meta.sheetPath)) {
+    if (!ownSheet(c)) {
       const head = await api(`counts?id=eq.${enc(c)}&select=updated_at`);
       if (head && head[0] && head[0].updated_at !== S.itemsRemoteAt) {
         const [cr] = await api(`counts?id=eq.${enc(c)}&select=title,file,items,updated_at`);
@@ -874,7 +891,7 @@ function renderSync() {
   const n = S.log.filter(e => !e.synced && (e.c || S.sync.count) === S.sync.count).length;
   p.classList.remove('hide');
   p.dataset.s = syncing ? 'busy' : !navigator.onLine ? 'off' : syncErr ? 'err' : n ? 'wait' : 'ok';
-  p.textContent = syncing ? 'Syncing…' : !navigator.onLine ? `Offline · ${n} waiting` : syncErr ? `Sync error${n ? ' · ' + n + ' waiting' : ''}` : n ? `${n} waiting` : 'Synced';
+ p.textContent = S.closed && !syncing ? `Count ended${n ? ' · ' + n + ' waiting' : ''}` : syncing ? 'Syncing…' : !navigator.onLine ? `Offline · ${n} waiting` : syncErr ? `Sync error${n ? ' · ' + n + ' waiting' : ''}` : n ? `${n} waiting` : 'Synced';
   p.title = syncErr || '';
 }
 $('#syncPill').onclick = () => { if (syncErr) ask(`<b>Sync error</b><p class="mute">${esc(syncErr)}</p>${/PGRST20[45]|42P01|42703|item_info|racks|'x'/.test(syncErr) ? '<p><b>The database needs updating for this app version:</b> run supabase.sql again in Supabase → SQL Editor.</p>' : ''}<p class="mute">Your scans are safe on this device and will be sent when sync works again.</p>`, {ok: '', cancel: 'Close'}); else syncNow(); };
@@ -907,7 +924,10 @@ function applySync(u, k, c) {
   u = (u || '').trim(); k = (k || '').trim(); c = (c || '').trim();
   if (c !== S.sync.count) {
     if (S.sync.count) { S.racks = {}; S.racksPend = {}; } else for (const r of Object.keys(S.racks)) S.racksPend[r] = 1; // racks made before sync go to the count
-    S.remote = {}; S.pullAt = null; S.itemsRemoteAt = null; if (S.meta && !S.meta.sheetPath) { S.items = null; S.order = []; S.meta = null; buildCi(); } if (S.items && S.meta && S.meta.sheetPath) S.itemsPend = 1; }
+    S.remote = {}; S.pullAt = null; S.itemsRemoteAt = null; S.closed = null;
+    if (S.meta && !ownSheet(c)) { S.items = null; S.order = []; S.meta = null; buildCi(); } // another count's items: get this count's list instead
+    if (S.items && ownSheet(c)) S.itemsPend = 1;
+  }
   S.sync = {url: u, key: k, count: c};
   for (const a of Object.keys(S.aliases)) S.aliasPend[a] = 1;
   save(); renderAll(); syncNow();
@@ -929,7 +949,7 @@ async function testConn(cn) {
   if (!/^https:\/\/[^/]+$/.test(cn.url)) return 'The URL should look like https://xxxx.supabase.co (Supabase → Project Settings → API).';
   if (!cn.key) return 'Paste the publishable key (sb_publishable_…).';
   try {
-    for (const q of ['counts?select=id&limit=1', 'scans?select=x&limit=1', 'item_info?select=sku&limit=1', 'racks?select=rack&limit=1']) await api(q, {}, cn);
+    for (const q of ['counts?select=id,closed_at&limit=1', 'scans?select=x&limit=1', 'item_info?select=sku&limit=1', 'racks?select=rack&limit=1']) await api(q, {}, cn);
     return '';
   } catch (e) {
     const m = e.message || '';
@@ -971,18 +991,49 @@ async function startCount() {
         const ex = await api(`counts?id=eq.${enc(name)}&select=id`, {}, cn).catch(() => []), sc = await api(`scans?count_id=eq.${enc(name)}&select=id&limit=1`, {}, cn).catch(() => []);
         if ((ex && ex.length) || (sc && sc.length)) { warned = 'exists:' + name; $('#dlgOk').textContent = 'Continue that count'; return msg(`A count called "${name}" already exists. Press again to continue it, or change the name to start a fresh one.`), false; }
       }
-      if (file && !(await loadSheet(file))) return msg('The worksheet could not be read.'), false;
+      if (file && !(await loadSheet(file, {forCount: name}))) return msg('The worksheet could not be read.'), false;
+      if (!file && S.meta && S.meta.sheetPath) S.meta.forCount = name; // keep the loaded worksheet for this count
       if (!(loose && $('#ncLoose') && $('#ncLoose').checked)) for (const e of S.log) if (!e.c) e.c = '(no count)'; // keep earlier loose scans out of this count
       S.sync = {...S.sync, url: cn.url, key: cn.key};
       applySync(cn.url, cn.key, name);
+      if (warned === 'exists:' + name) setClosed(false, true); // continuing an ended count reopens it
       return true;
     }}).then(d => { if (d) setTimeout(() => { toast(`Count "${S.sync.count}" started`); $('#syCopy').click(); }, 300); });
 }
+async function setClosed(on, quiet) {
+  const c = S.sync.count;
+  try {
+    await api('counts?on_conflict=id', {method: 'POST', headers: UPSERT, body: JSON.stringify([{id: c, closed_at: on ? new Date().toISOString() : null, closed_by: on ? S.name || '?' : null}])});
+    S.closed = on ? {at: new Date().toISOString(), by: S.name || ''} : null; save();
+    if (on && camOn) stopCam();
+    if (!quiet) toast(on ? `Count "${c}" ended` : `Count "${c}" reopened`);
+    renderAll(); return '';
+  } catch (e) { return /42703|closed_at/.test(e.message) ? 'The database needs updating first: run supabase.sql in Supabase → SQL Editor.' : (e.name === 'AbortError' || e instanceof TypeError) ? 'No connection. Try again when online.' : e.message; }
+}
+async function endCount() {
+  if (!SY()) return;
+  await syncNow(); // send this device's last scans first
+  const n = S.log.filter(e => !e.synced && (e.c || S.sync.count) === S.sync.count).length;
+  await ask(`<b style="font-size:18px">End count "${esc(S.sync.count)}"?</b>
+    <p class="mute">Every phone stops accepting scans for this count as soon as it has signal. Nothing is deleted: you can still review and download the filled worksheet under Merge, and reopen the count if you ended it by mistake.</p>
+    <p class="mute">Phones that are offline right now send the scans they already made when they get signal again.</p>
+    ${n ? `<p class="neg">${n} scans on this device haven't synced yet. They will be sent when sync works.</p>` : ''}
+    <div id="ecMsg" class="neg"></div>`,
+    {ok: 'End count', focus: false, onOk: async () => { const err = await setClosed(true); if (err) $('#ecMsg').textContent = err; return !err; }});
+}
+async function leaveCount() {
+  const c = S.sync.count, n = S.log.filter(e => !e.synced && (e.c || c) === c).length;
+  if (!(await ask(`<b>Leave count "${esc(c)}"?</b><p class="mute">This device stops syncing with it. Your scans stay under My counts.</p>${n ? `<p class="neg">${n} scans haven't synced yet and won't be sent unless you rejoin.</p>` : ''}`, {ok: 'Leave'}))) return;
+  S.sync = {url: S.sync.url, key: S.sync.key, count: ''}; S.closed = null; save(); renderAll(); toast('Left the count');
+}
+$('#endCount').onclick = endCount;
+$('#reopenCount').onclick = async () => { const err = await setClosed(false); if (err) ask(`<b>Couldn't reopen</b><p class="mute">${esc(err)}</p>`, {ok: '', cancel: 'Close'}); };
+$('#leaveCount').onclick = leaveCount;
+$('#endedLeave').onclick = leaveCount;
 $('#startCount').onclick = startCount;
 $('#ncStart').onclick = startCount;
 $('#ncJoin').onclick = () => { go('setup'); $('#syScan').click(); };
 $('#sySave').onclick = () => applySync(normUrl($('#syUrl').value), $('#syKey').value, $('#syCount').value);
-$('#syOff').onclick = () => { S.sync = {url: S.sync.url, key: S.sync.key, count: ''}; save(); renderAll(); toast('Sync off'); };
 $('#syApply').onclick = () => { if (applyCode($('#syCode').value)) $('#syCode').value = ''; };
 $('#syCopy').onclick = async () => {
   if (!SY()) return toast('Set up sync first');
@@ -1030,14 +1081,18 @@ $('#infoList').onclick = async e => {
 };
 function renderSetup() {
   const share = !SY() ? '' : S.meta && S.meta.sheetPath ? (S.itemsPend ? `<br><span class="neg">Not shared with the team yet: waiting for sync${syncErr ? ' (sync error, tap the status at the top)' : ''}.</span>` : `<br><span class="pos">Shared with everyone on count "${esc(S.sync.count)}".</span>`) : S.meta ? `<br><span class="pos">Received from count "${esc(S.sync.count)}".</span>` : '';
-  $('#sheetInfo').innerHTML = (S.meta ? `<b>${esc(S.meta.file)}</b> — ${S.meta.count} items${S.meta.dup ? `, <span class="neg">${S.meta.dup} duplicate SKUs ignored</span>` : ''}<br>${esc(S.meta.title)}` : SY() ? `Not received yet. It arrives automatically once the PC running count "${esc(S.sync.count)}" has loaded it and shows Synced.${syncErr ? ' <span class="neg">Sync error on this device: tap the status at the top.</span>' : ''}` : 'None loaded.') + share;
+  $('#sheetInfo').innerHTML = (S.meta ? `Worksheet: <b>${esc(S.meta.file)}</b> · ${S.meta.count} items${S.meta.dup ? `, <span class="neg">${S.meta.dup} duplicate SKUs ignored</span>` : ''}` : SY() ? `Worksheet not received yet. It arrives by itself once the PC that started "${esc(S.sync.count)}" shows Synced.${syncErr ? ' <span class="neg">Sync error on this device: tap the status at the top.</span>' : ''}` : '') + (S.meta ? share : '');
   renderCamInfo(); listCams();
   const a = Object.entries(S.aliases);
   renderInfo();
   $('#aliasList').innerHTML = a.length ? a.map(([c, s]) => `<li><span class="mono grow">${esc(c)} → ${esc(s)}</span><button data-rma="${esc(c)}">Remove</button></li>`).join('') : '<li class="mute">None</li>';
   $('#syUrl').value = S.sync.url; $('#syKey').value = S.sync.key; $('#syCount').value = S.sync.count;
-  $('#syState').innerHTML = SY() ? `Counting on <b>"${esc(S.sync.count)}"</b> · synced with the team` : 'Not in a count: scans stay on this device until exported.';
-  $('#syCopy').classList.toggle('hide', !SY());
+  const tm = t => new Date(t).toLocaleString('da-DK', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+  $('#syState').innerHTML = !SY() ? 'Not in a count: scans stay on this device until exported.' : S.closed ? `Count <b>"${esc(S.sync.count)}"</b> <span class="neg">ended</span>${S.closed.by ? ' by ' + esc(S.closed.by) : ''} · ${tm(S.closed.at)}` : `Counting on <b>"${esc(S.sync.count)}"</b> · synced with the team`;
+  $('#syCopy').classList.toggle('hide', !SY() || !!S.closed);
+  $('#endCount').classList.toggle('hide', !SY() || !!S.closed);
+  $('#reopenCount').classList.toggle('hide', !ended());
+  $('#leaveCount').classList.toggle('hide', !SY());
   $('#appInfo').textContent = `Version ${VERSION} · device ${S.dev} · ${S.log.length} scans stored · ${navigator.onLine ? 'online' : 'offline'}`;
 }
 $('#aliasList').onclick = e => { const b = e.target.closest('[data-rma]'); if (b) { delete S.aliases[b.dataset.rma]; for (const x of S.log) x.sku = resolve(x.code); save(); renderAll(); } };

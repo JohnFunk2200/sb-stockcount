@@ -7,6 +7,8 @@ create table if not exists counts (
   items jsonb,                    -- item list from the NetSuite worksheet
   updated_at timestamptz not null default now()
 );
+alter table counts add column if not exists closed_at timestamptz;  -- set when the count is ended
+alter table counts add column if not exists closed_by text;
 
 create table if not exists scans (
   id text primary key,            -- device id + sequence: makes retries idempotent
